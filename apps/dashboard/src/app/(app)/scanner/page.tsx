@@ -20,8 +20,6 @@ export default function WebsiteScannerPage() {
   const qc = useQueryClient();
 
   const [url, setUrl] = React.useState('');
-  const [maxPages, setMaxPages] = React.useState(12);
-  const [maxDepth, setMaxDepth] = React.useState(2);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
 
   const listQuery = useQuery({
@@ -49,7 +47,7 @@ export default function WebsiteScannerPage() {
     mutationFn: () =>
       api<{ scan: PublicScanItem }>('/public-scans', {
         method: 'POST',
-        body: { url: url.trim(), maxPages, maxDepth },
+        body: { url: url.trim() },
       }),
     onSuccess: async ({ scan }) => {
       setSelectedId(scan.id);
@@ -66,17 +64,17 @@ export default function WebsiteScannerPage() {
   return (
     <>
       <PageHeader
-        title="Website Scanner & Public Source Inspector"
-        description="Crawl public pages, robots.txt, sitemap.xml, frontend JS/CSS/JSON/sourcemaps, and observable API references via read-only SSRF-safe requests."
+        title="Website Security Scanner"
+        description="Run a one-click, read-only security review of a public website, including configuration, frontend exposure, checkout indicators and payment-risk signals."
       />
 
       {can('publicscan.create') && (
         <Card className="mb-4">
           <CardHeader>
             <div>
-              <CardTitle>Start public website crawl &amp; inspection</CardTitle>
+              <CardTitle>Start website security scan</CardTitle>
               <CardDescription>
-                Passive read-only inspection only — never submits forms, places orders, or accesses protected server resources.
+                Read-only checks only. Payment and order logic indicators are inferred from public evidence; no transactions, forms or protected endpoints are modified.
               </CardDescription>
             </div>
           </CardHeader>
@@ -91,34 +89,16 @@ export default function WebsiteScannerPage() {
               <div className="md:col-span-12">
                 <FormError error={runScan.error} />
               </div>
-              <Field id="scan-url" label="Public website URL" className="md:col-span-7">
+              <Field id="scan-url" label="Public website URL" className="md:col-span-10">
                 <Input
                   placeholder="https://shop.example.com"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                 />
               </Field>
-              <Field id="scan-pages" label="Max pages (1–30)" className="md:col-span-2">
-                <Input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={maxPages}
-                  onChange={(e) => setMaxPages(Number(e.target.value))}
-                />
-              </Field>
-              <Field id="scan-depth" label="Max depth (0–4)" className="md:col-span-1">
-                <Input
-                  type="number"
-                  min={0}
-                  max={4}
-                  value={maxDepth}
-                  onChange={(e) => setMaxDepth(Number(e.target.value))}
-                />
-              </Field>
               <div className="md:col-span-2">
                 <Button type="submit" className="w-full" loading={runScan.isPending} disabled={!url.trim()}>
-                  <Search /> Crawl &amp; Inspect
+                  <Search /> Run Security Scan
                 </Button>
               </div>
             </form>
@@ -137,7 +117,7 @@ export default function WebsiteScannerPage() {
           ) : listQuery.isError ? (
             <ErrorState error={listQuery.error} onRetry={() => listQuery.refetch()} />
           ) : !listQuery.data?.items.length ? (
-            <EmptyState icon={Globe} title="No scans yet" description="Submit a public website URL above to generate an inventory and source report." />
+            <EmptyState icon={Globe} title="No scans yet" description="Enter a public website URL above to generate a security findings and evidence report." />
           ) : (
             <div className="divide-y divide-border">
               {listQuery.data.items.map((item) => (
