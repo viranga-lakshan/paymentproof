@@ -14,6 +14,29 @@ export function apiSecurityIntelligenceModule(report: WebsiteCrawlReport): ScanM
     if (!unique.has(key)) unique.set(key, api);
   }
   const apis = [...unique.values()];
+  const endpointReviews = apis.map((api) => {
+    const methods = api.methods.map((method) => method.toUpperCase());
+    const stateChanging = methods.some((method) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method));
+    const sensitiveResponseFields = api.responseFields.filter((field) => sensitiveFields.test(field));
+    const paymentOrOrder = api.category === 'payment' || api.category === 'order' || api.category === 'checkout';
+    const potentialImpact = [
+      ...(sensitiveResponseFields.length ? ['If access controls are missing, personal or sensitive response data could be exposed.'] : []),
+      ...(stateChanging ? ['If authentication or object-level authorization is missing, unauthorized state changes may be possible.'] : []),
+      ...(paymentOrOrder ? ['If server-side ownership, price calculation, payment verification, and state transitions are weak, payment or order integrity could be affected.'] : []),
+    ];
+    return {
+      endpoint: api.endpoint,
+      resolvedUrl: api.resolvedUrl,
+      methods: api.methods,
+      category: api.category,
+      sourceLocation: { sourceUrl: api.sourceUrl, evidenceSnippet: api.evidenceSnippet },
+      observedAuthIndicators: api.authIndicators,
+      requestFields: api.requestFields,
+      responseFields: api.responseFields,
+      potentialImpact: potentialImpact.length ? potentialImpact : ['No concrete impact can be inferred from the public source reference alone; review implementation and access policy.'],
+      verificationStatus: 'NOT_VERIFIED_STATIC_REFERENCE_ONLY',
+    };
+  });
   const mutationMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
   const sensitiveFields = /^(?:email|phone|phone_number|address|date_of_birth|dob|ssn|passport|access_token|refresh_token|password|secret|api_key)$/i;
 
@@ -88,6 +111,7 @@ export function apiSecurityIntelligenceModule(report: WebsiteCrawlReport): ScanM
     findings,
     data: {
       apiEndpoints: apis.slice(0, 100),
+      endpointSecurityReviews: endpointReviews.slice(0, 100),
       apiEndpointCount: apis.length,
       technologies,
       inspectedResourceCount: report.inspectedResources.length,
