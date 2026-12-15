@@ -19,6 +19,24 @@ describe('publicRiskIndicatorsModule', () => {
     expect(module.findings.some((f) => f.code === 'CLIENT_SUBMITTED_OBJECT_IDENTIFIERS')).toBe(true);
   });
 
+  it('discovers public login, registration and recovery surfaces without submitting forms', () => {
+    const module = publicRiskIndicatorsModule(
+      '<form action="/login" method="post"><input name="email"><input name="password"></form><form action="/register"><input name="email"></form><form action="/forgot-password"><input name="email"></form>',
+      new URL('https://shop.example/'),
+    );
+    expect(module.findings.filter((f) => f.code === 'PUBLIC_AUTHENTICATION_SURFACE')).toHaveLength(3);
+  });
+
+  it('reports wildcard CORS as an observation, not authenticated data exposure', () => {
+    const module = publicRiskIndicatorsModule('<html></html>', new URL('https://shop.example/'), { 'Access-Control-Allow-Origin': '*' });
+    expect(module.findings.some((f) => f.code === 'CORS_WILDCARD_ORIGIN')).toBe(true);
+  });
+
+  it('detects visible database error signatures without claiming SQL injection', () => {
+    const module = publicRiskIndicatorsModule('<html>SQLSTATE[42000]: syntax error</html>', new URL('https://shop.example/'));
+    expect(module.findings.some((f) => f.code === 'DATABASE_ERROR_DISCLOSURE')).toBe(true);
+  });
+
   it('detects HTTPS pages posting forms to HTTP endpoints', () => {
     const module = publicRiskIndicatorsModule(
       '<form action="http://checkout.example/pay" method="post"><input name="email"></form>',
