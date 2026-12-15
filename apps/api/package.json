@@ -1,0 +1,30 @@
+{
+  "name": "@paymentproof/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node ../../packages/database/scripts/with-env.mjs tsx watch src/server.ts",
+    "start": "node dist/server.js",
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "node ../../packages/database/scripts/with-env.mjs vitest run"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "2.2.2",
+    "cookie-parser": "1.4.7",
+    "express": "5.3.0",
+    "express-rate-limit": "8.7.6",
+    "helmet": "8.3.1",
+    "ipaddr.js": "2.5.0",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "1.4.10",
+    "@types/express": "5.0.6",
+    "@types/supertest": "7.2.1",
+    "supertest": "7.3.2",
+    "tsup": "8.5.1"
+  }
+}

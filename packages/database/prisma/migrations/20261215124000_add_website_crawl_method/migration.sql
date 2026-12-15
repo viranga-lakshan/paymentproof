@@ -1,0 +1,2 @@
+-- AlterEnum
+ALTER TYPE "TestMethod" ADD VALUE IF NOT EXISTS 'WEBSITE_CRAWL';

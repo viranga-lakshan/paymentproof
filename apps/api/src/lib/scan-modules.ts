@@ -1,0 +1,299 @@
+import dns from 'node:dns/promises';
+import type { SafeResponse } from '@paymentproof/security-utils';
+
+/**
+ * Shared passive-observation modules used by both the public scanner (Mode A,
+ * no authorization) and the deep-assessment engine (Mode B, authorized Target)
+ * for the read-only checks the two have in common — availability, TLS,
+ * security headers, cookie flags, DNS records and script inventory. Nothing
+ * here authenticates, submits forms, or otherwise changes target state.
+ */
+
+export type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFORMATIONAL';
+
+export interface ScanFinding {
+  code: string;
+  title: string;
+  severity: Severity;
+  /** Always "observed": this engine only reports what it directly observed. */
+  confidence: 'observed';
+  description: string;
+  recommendation: string;
+  evidence?: Record<string, unknown>;
+}
+
+export interface ScanModule {
+  module: string;
+  summary: string;
+  findings: ScanFinding[];
+  data: Record<string, unknown>;
+}
+
+export const SEVERITY_WEIGHT: Record<Severity, number> = { CRITICAL: 40, HIGH: 20, MEDIUM: 8, LOW: 3, INFORMATIONAL: 0 };
+
+/** Heuristic 0 (worst) – 100 (best) summary. Not a CVSS score; see documentation. */
+export function scoreOf(modules: ScanModule[]): number {
+  const penalty = modules.flatMap((m) => m.findings).reduce((sum, f) => sum + SEVERITY_WEIGHT[f.severity], 0);
+  return Math.max(0, 100 - Math.min(100, penalty));
+}
+
+// ───────────────────────── availability ─────────────────────────
+
+export function availabilityModule(res: SafeResponse): ScanModule {
+  const findings: ScanFinding[] = [];
+  if (res.status >= 500) {
+    findings.push({
+      code: 'SERVER_ERROR',
+      title: 'Website returned a server error',
+      severity: 'MEDIUM',
+      confidence: 'observed',
+      description: `The homepage responded with HTTP ${res.status}.`,
+      recommendation: 'Investigate the application/server logs for the cause of the error response.',
+    });
+  }
+  if (res.redirects.length > 3) {
+    findings.push({
+      code: 'LONG_REDIRECT_CHAIN',
+      title: 'Long redirect chain',
+      severity: 'LOW',
+      confidence: 'observed',
+      description: `${res.redirects.length} redirects were followed before reaching the final page.`,
+      recommendation: 'Reduce the number of redirect hops; each adds latency and a chance for a misconfiguration.',
+    });
+  }
+  return {
+    module: 'availability',
+    summary: `HTTP ${res.status} in ${res.durationMs} ms, ${res.redirects.length} redirect(s)`,
+    findings,
+    data: { status: res.status, durationMs: res.durationMs, redirects: res.redirects, truncated: res.truncated },
+  };
+}
+
+// ───────────────────────── TLS ─────────────────────────
+
+export function tlsModule(url: URL, res: SafeResponse): ScanModule {
+  const findings: ScanFinding[] = [];
+  if (url.protocol !== 'https:') {
+    findings.push({
+      code: 'NO_HTTPS',
+      title: 'Site does not use HTTPS',
+      severity: 'CRITICAL',
+      confidence: 'observed',
+      description: 'The requested page was served over plain HTTP.',
+      recommendation: 'Serve all pages, especially checkout and account pages, exclusively over HTTPS with HSTS enabled.',
+    });
+    return { module: 'tls', summary: 'No HTTPS', findings, data: {} };
+  }
+  const tls = res.tls;
+  if (!tls) return { module: 'tls', summary: 'TLS information unavailable', findings, data: {} };
+  if (!tls.authorized) {
+    findings.push({
+      code: 'INVALID_CERTIFICATE',
+      title: 'TLS certificate is not valid',
+      severity: 'CRITICAL',
+      confidence: 'observed',
+      description: `Certificate validation failed: ${tls.authorizationError ?? 'unknown reason'}.`,
+      recommendation: 'Install a certificate issued by a trusted CA for this exact hostname, and keep the chain complete.',
+    });
+  }
+  if (tls.validTo) {
+    const daysLeft = Math.floor((new Date(tls.validTo).getTime() - Date.now()) / 86_400_000);
+    if (daysLeft < 0) {
+      findings.push({
+        code: 'CERT_EXPIRED',
+        title: 'TLS certificate has expired',
+        severity: 'CRITICAL',
+        confidence: 'observed',
+        description: `The certificate expired on ${tls.validTo}.`,
+        recommendation: 'Renew the certificate immediately; browsers will block visitors.',
+      });
+    } else if (daysLeft < 14) {
+      findings.push({
+        code: 'CERT_EXPIRING_SOON',
+        title: 'TLS certificate expires soon',
+        severity: 'MEDIUM',
+        confidence: 'observed',
+        description: `The certificate expires in ${daysLeft} day(s) (${tls.validTo}).`,
+        recommendation: 'Renew the certificate before expiry, ideally via automated renewal.',
+      });
+    }
+  }
+  if (tls.protocol && /TLSv1(\.0|\.1)?$/.test(tls.protocol) && tls.protocol !== 'TLSv1.2' && tls.protocol !== 'TLSv1.3') {
+    findings.push({
+      code: 'OUTDATED_TLS_VERSION',
+      title: `Outdated protocol in use (${tls.protocol})`,
+      severity: 'HIGH',
+      confidence: 'observed',
+      description: `The connection negotiated ${tls.protocol}, which is deprecated.`,
+      recommendation: 'Disable TLS 1.0/1.1 and require TLS 1.2 or newer.',
+    });
+  }
+  return {
+    module: 'tls',
+    summary: `${tls.protocol ?? 'unknown protocol'}, certificate ${tls.authorized ? 'valid' : 'invalid'}`,
+    findings,
+    data: { protocol: tls.protocol, cipher: tls.cipher, subjectCN: tls.subjectCN, issuerCN: tls.issuerCN, validFrom: tls.validFrom, validTo: tls.validTo },
+  };
+}
+
+// ───────────────────────── security headers ─────────────────────────
+
+export const HEADER_CHECKS: Array<{ header: string; code: string; title: string; severity: Severity; recommendation: string }> = [
+  { header: 'strict-transport-security', code: 'MISSING_HSTS', title: 'Missing Strict-Transport-Security header', severity: 'HIGH', recommendation: 'Send HSTS with a long max-age and includeSubDomains once every page is served over HTTPS.' },
+  { header: 'content-security-policy', code: 'MISSING_CSP', title: 'Missing Content-Security-Policy header', severity: 'MEDIUM', recommendation: 'Define a CSP restricting script, style and frame sources to reduce the impact of injected content.' },
+  { header: 'x-content-type-options', code: 'MISSING_XCTO', title: 'Missing X-Content-Type-Options header', severity: 'LOW', recommendation: 'Send "X-Content-Type-Options: nosniff" to stop MIME-type sniffing.' },
+  { header: 'referrer-policy', code: 'MISSING_REFERRER_POLICY', title: 'Missing Referrer-Policy header', severity: 'LOW', recommendation: 'Send a Referrer-Policy such as "strict-origin-when-cross-origin" to limit URL leakage to third parties.' },
+  { header: 'permissions-policy', code: 'MISSING_PERMISSIONS_POLICY', title: 'Missing Permissions-Policy header', severity: 'LOW', recommendation: 'Restrict powerful browser features (camera, microphone, payment) that the page does not use.' },
+];
+
+export function headersModule(headers: Record<string, string | string[]>): ScanModule {
+  const findings: ScanFinding[] = [];
+  const lower = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  for (const check of HEADER_CHECKS) {
+    if (!lower.has(check.header)) {
+      findings.push({ code: check.code, title: check.title, severity: check.severity, confidence: 'observed', description: `The response did not include the "${check.header}" header.`, recommendation: check.recommendation });
+    }
+  }
+  const frameProtected = lower.has('x-frame-options') || /frame-ancestors/i.test(String(lower.get('content-security-policy') ?? ''));
+  if (!frameProtected) {
+    findings.push({
+      code: 'MISSING_FRAME_PROTECTION',
+      title: 'No clickjacking protection (X-Frame-Options / frame-ancestors)',
+      severity: 'MEDIUM',
+      confidence: 'observed',
+      description: 'The response has neither X-Frame-Options nor a CSP frame-ancestors directive.',
+      recommendation: "Send \"X-Frame-Options: DENY\" or a CSP with frame-ancestors restricting who may embed the page.",
+    });
+  }
+  return {
+    module: 'headers',
+    summary: `${findings.length} header issue(s) found`,
+    findings,
+    data: { present: Object.fromEntries([...lower.entries()].filter(([k]) => HEADER_CHECKS.some((c) => c.header === k) || k === 'x-frame-options')) },
+  };
+}
+
+// ───────────────────────── cookies ─────────────────────────
+
+/**
+ * Takes the already-redacted headers (see `redactHeaders`): the Set-Cookie
+ * value is replaced with [REDACTED] before this function ever sees it, so
+ * the raw cookie value never passes through scanner logic at all — only the
+ * cookie name (an identifier, not a secret) and its Secure/HttpOnly/SameSite
+ * attribute flags are inspected.
+ */
+export function cookiesModule(redactedHeaders: Record<string, string | string[]>, isHttps: boolean): ScanModule {
+  const raw = redactedHeaders['set-cookie'];
+  const list = raw ? (Array.isArray(raw) ? raw : [raw]) : [];
+  const findings: ScanFinding[] = [];
+  const analyzed = list.map((c) => {
+    const [pair, ...attrParts] = c.split(';');
+    const name = (pair ?? '').split('=')[0]?.trim() ?? '(unnamed)';
+    const attrs = attrParts.map((a) => a.trim());
+    const flags = { secure: attrs.some((a) => /^secure$/i.test(a)), httpOnly: attrs.some((a) => /^httponly$/i.test(a)), sameSite: attrs.find((a) => /^samesite=/i.test(a))?.split('=')[1] ?? 'None (default)' };
+    if (isHttps && !flags.secure) {
+      findings.push({ code: 'COOKIE_MISSING_SECURE', title: `Cookie "${name}" missing the Secure attribute`, severity: 'MEDIUM', confidence: 'observed', description: `Cookie "${name}" can be sent over an unencrypted connection.`, recommendation: 'Set the Secure attribute on every cookie served over HTTPS.' });
+    }
+    if (!flags.httpOnly) {
+      findings.push({ code: 'COOKIE_MISSING_HTTPONLY', title: `Cookie "${name}" missing HttpOnly`, severity: 'LOW', confidence: 'observed', description: `Cookie "${name}" is readable by JavaScript, increasing XSS impact if a script-injection flaw exists elsewhere.`, recommendation: 'Set HttpOnly on cookies that do not need JavaScript access (e.g. session cookies).' });
+    }
+    if (/^none$/i.test(flags.sameSite)) {
+      findings.push({ code: 'COOKIE_SAMESITE_NONE', title: `Cookie "${name}" uses SameSite=None`, severity: 'LOW', confidence: 'observed', description: `Cookie "${name}" is sent on cross-site requests.`, recommendation: 'Use SameSite=Lax or Strict unless cross-site delivery is required; pair None with Secure.' });
+    }
+    return { name, ...flags };
+  });
+  return { module: 'cookies', summary: list.length ? `${list.length} cookie(s) observed` : 'No cookies set on the homepage response', findings, data: { cookies: analyzed } };
+}
+
+// ───────────────────────── DNS ─────────────────────────
+
+export async function dnsModule(host: string): Promise<ScanModule> {
+  const findings: ScanFinding[] = [];
+  const data: Record<string, unknown> = {};
+  const lookups: Array<[string, () => Promise<unknown>]> = [
+    ['a', () => dns.resolve4(host)],
+    ['aaaa', () => dns.resolve6(host)],
+    ['mx', () => dns.resolveMx(host)],
+    ['ns', () => dns.resolveNs(host)],
+    ['txt', () => dns.resolveTxt(host)],
+  ];
+  for (const [key, fn] of lookups) {
+    try {
+      data[key] = await fn();
+    } catch {
+      data[key] = [];
+    }
+  }
+  const txt = (data.txt as string[][]) ?? [];
+  const hasSpf = txt.some((r) => r.join('').toLowerCase().startsWith('v=spf1'));
+  const hasDmarc = txt.some((r) => r.join('').toLowerCase().startsWith('v=dmarc1'));
+  if (!hasSpf) {
+    findings.push({ code: 'NO_SPF', title: 'No SPF record found', severity: 'LOW', confidence: 'observed', description: 'No SPF TXT record was found for this domain.', recommendation: 'Publish an SPF record to reduce email spoofing of this domain.' });
+  }
+  if (!hasDmarc) {
+    findings.push({ code: 'NO_DMARC', title: 'No DMARC record found', severity: 'LOW', confidence: 'observed', description: 'No DMARC record (_dmarc TXT) was found for this domain.', recommendation: 'Publish a DMARC policy to control handling of unauthenticated email claiming this domain.' });
+  }
+  return { module: 'dns', summary: `${(data.a as string[] | undefined)?.length ?? 0} A, ${(data.ns as string[] | undefined)?.length ?? 0} NS record(s)`, findings, data };
+}
+
+// ───────────────────────── script inventory ─────────────────────────
+
+const SRC_RE = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
+const VERSION_RE = /[-._](\d+\.\d+(?:\.\d+)?)/;
+// Conservative "known old major version" floors for a few widely-used libraries, matched by filename.
+const OUTDATED_FLOORS: Array<{ name: RegExp; minMajor: number }> = [
+  { name: /jquery(?!-ui)/i, minMajor: 3 },
+  { name: /jquery-ui/i, minMajor: 1 },
+  { name: /bootstrap/i, minMajor: 4 },
+  { name: /angular(?!js)/i, minMajor: 12 },
+  { name: /lodash/i, minMajor: 4 },
+];
+
+export function extractScripts(html: string, pageUrl: URL): Map<string, { origin: 'same-origin' | 'third-party'; version?: string }> {
+  const scripts = new Map<string, { origin: 'same-origin' | 'third-party'; version?: string }>();
+  for (const match of html.matchAll(SRC_RE)) {
+    const src = match[1]!;
+    if (src.startsWith('data:')) continue;
+    let resolved: URL;
+    try {
+      resolved = new URL(src, pageUrl);
+    } catch {
+      continue;
+    }
+    const key = resolved.toString();
+    if (scripts.has(key)) continue;
+    const origin: 'same-origin' | 'third-party' = resolved.hostname === pageUrl.hostname ? 'same-origin' : 'third-party';
+    const versionMatch = resolved.pathname.match(VERSION_RE) ?? resolved.search.match(VERSION_RE);
+    scripts.set(key, { origin, version: versionMatch?.[1] });
+  }
+  return scripts;
+}
+
+export function scriptsModule(html: string, pageUrl: URL): ScanModule {
+  const findings: ScanFinding[] = [];
+  const scripts = extractScripts(html, pageUrl);
+  for (const [url, info] of scripts) {
+    if (!info.version) continue;
+    const floor = OUTDATED_FLOORS.find((f) => f.name.test(url));
+    if (!floor) continue;
+    const major = Number(info.version.split('.')[0]);
+    if (Number.isFinite(major) && major < floor.minMajor) {
+      findings.push({
+        code: 'OUTDATED_JS_LIBRARY',
+        title: `Possibly outdated script library (${info.version})`,
+        severity: 'MEDIUM',
+        confidence: 'observed',
+        description: `A script URL suggests version ${info.version}, below the ${floor.minMajor}.x generation.`,
+        recommendation: 'Confirm the library version and update it; older major versions often carry known, publicly disclosed vulnerabilities.',
+        evidence: { url },
+      });
+    }
+  }
+  const thirdPartyCount = [...scripts.values()].filter((s) => s.origin === 'third-party').length;
+  return {
+    module: 'scripts',
+    summary: `${scripts.size} script(s) found, ${thirdPartyCount} third-party`,
+    findings,
+    data: { scripts: [...scripts.entries()].map(([url, info]) => ({ url, ...info })) },
+  };
+}

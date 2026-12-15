@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: paymentproof
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: paymentproof_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U paymentproof" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://paymentproof:ci-only-password@localhost:5432/paymentproof_test
+      TEST_DATABASE_URL: postgresql://paymentproof:ci-only-password@localhost:5432/paymentproof_test
+      # CI-only throwaway keys (32 zero bytes / 32 0x01 bytes). Never used outside CI.
+      SESSION_SECRET: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      DATA_ENCRYPTION_KEY: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.19'
+          cache: npm
+      - run: npm ci
+      - name: Generate Prisma client
+        run: npm run db:generate
+      - name: Type check
+        run: npm run typecheck
+      - name: Unit tests (security-utils)
+        run: npm test -w @paymentproof/security-utils
+      - name: Integration tests (API + PostgreSQL)
+        run: npm test -w @paymentproof/api
+      - name: Build
+        run: npm run build
+      - name: Dependency audit (production, high+)
+        run: npm audit --omit=dev --audit-level=high
+        continue-on-error: true # see documentation/security-model.md "Known issues"

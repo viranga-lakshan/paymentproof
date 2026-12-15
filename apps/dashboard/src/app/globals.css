@@ -1,0 +1,145 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ───────────── Design tokens (light) ───────────── */
+:root {
+  color-scheme: light;
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --surface-3: #e7eaef;
+  --border: #e1e5eb;
+  --border-strong: #cbd2dc;
+  --text: #0e1522;
+  --text-muted: #5a6475;
+  --text-faint: #8a93a3;
+  --accent: #0b8a70;
+  --accent-strong: #08745e;
+  --accent-soft: #e3f4ef;
+  --accent-fg: #ffffff;
+  --ring: #0b8a70;
+
+  /* Severity (validated: see documentation/design-system.md) */
+  --sev-critical: #b3123a;
+  --sev-high: #e8590c;
+  --sev-medium: #dfa600;
+  --sev-low: #257de0;
+  --sev-info: #8a94a6;
+
+  /* Status inks (badges carry text labels, never colour alone) */
+  --ok: #0f7a4a;
+  --ok-soft: #e2f3ea;
+  --warn: #9a6200;
+  --warn-soft: #fbf1dc;
+  --danger: #b3123a;
+  --danger-soft: #fbe5ea;
+  --info: #1e63b8;
+  --info-soft: #e4eefb;
+  --neutral-soft: #eceff3;
+
+  --chart-series: #0b8a70;
+  --chart-grid: #e7eaef;
+}
+
+/* ───────────── Design tokens (dark navy / charcoal) ───────────── */
+.dark {
+  color-scheme: dark;
+  --bg: #080d17;
+  --surface: #0e1522;
+  --surface-2: #131c2c;
+  --surface-3: #1a2438;
+  --border: #1e293c;
+  --border-strong: #2b3850;
+  --text: #e6ebf3;
+  --text-muted: #94a0b4;
+  --text-faint: #66728a;
+  --accent: #2fd3a6;
+  --accent-strong: #5fe0bc;
+  --accent-soft: #0f2e2a;
+  --accent-fg: #04120e;
+  --ring: #2fd3a6;
+
+  --sev-critical: #cf3a8a;
+  --sev-high: #e64a1e;
+  --sev-medium: #a9a200;
+  --sev-low: #338ced;
+  --sev-info: #8b95a7;
+
+  --ok: #4ad295;
+  --ok-soft: #0f2a20;
+  --warn: #f0b84a;
+  --warn-soft: #2d2410;
+  --danger: #ff6b8a;
+  --danger-soft: #34121c;
+  --info: #6fb0ff;
+  --info-soft: #102340;
+  --neutral-soft: #1a2232;
+
+  --chart-series: #2fd3a6;
+  --chart-grid: #1e293c;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--text);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-fg: var(--accent-fg);
+  --color-ring: var(--ring);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-neutral-soft: var(--neutral-soft);
+  --color-sev-critical: var(--sev-critical);
+  --color-sev-high: var(--sev-high);
+  --color-sev-medium: var(--sev-medium);
+  --color-sev-low: var(--sev-low);
+  --color-sev-info: var(--sev-info);
+
+  --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --radius-card: 14px;
+}
+
+@layer base {
+  html,
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  *,
+  ::before,
+  ::after {
+    border-color: var(--border);
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

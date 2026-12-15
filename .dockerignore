@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+.next
+**/.next
+dist
+**/dist
+.data
+.env
+.env.*
+!.env.example
+test-results
+playwright-report
+tests/e2e/.screenshots
+.git

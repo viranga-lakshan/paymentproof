@@ -1,0 +1,52 @@
+import { z } from 'zod';
+
+const bool = z
+  .enum(['true', 'false'])
+  .default('false')
+  .transform((v) => v === 'true');
+
+const base64Key = z
+  .string()
+  .min(1, 'is required')
+  .refine((v) => Buffer.from(v, 'base64').length === 32, 'must be 32 bytes, base64-encoded');
+
+const schema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  DATABASE_URL: z.string().min(1),
+  API_PORT: z.coerce.number().int().default(4000),
+  APP_ORIGIN: z.string().url().default('http://localhost:3000'),
+  SESSION_SECRET: base64Key,
+  DATA_ENCRYPTION_KEY: base64Key,
+  SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(12),
+  SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(1440).default(120),
+  REQUIRE_MFA_FOR_PRIVILEGED: bool.default(true),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
+  ALLOW_LOCAL_LAB: bool,
+  LAB_ALLOWED_HOSTS: z
+    .string()
+    .default('localhost,127.0.0.1')
+    .transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
+  VERIFICATION_VALIDITY_DAYS: z.coerce.number().int().min(1).max(365).default(90),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+});
+
+export type AppConfig = z.infer<typeof schema>;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const parsed = schema.safeParse(env);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n');
+    throw new Error(`Invalid environment configuration:\n${issues}`);
+  }
+  if (parsed.data.NODE_ENV === 'production' && parsed.data.ALLOW_LOCAL_LAB) {
+    // Lab mode relaxes private-network egress; refuse to boot a public deployment with it.
+    throw new Error('ALLOW_LOCAL_LAB must be false when NODE_ENV=production');
+  }
+  return parsed.data;
+}
+
+let cached: AppConfig | undefined;
+export function config(): AppConfig {
+  cached ??= loadConfig();
+  return cached;
+}

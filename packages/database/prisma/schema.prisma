@@ -1,0 +1,790 @@
+// PaymentProof database schema.
+// Conventions:
+//  - UUID primary keys everywhere.
+//  - Every tenant-owned table carries organizationId and is indexed on it.
+//  - Timestamps are stored as timestamptz (UTC); the dashboard renders local time.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum PlatformRole {
+  SUPER_ADMIN
+  USER
+}
+
+enum SubscriptionPlan {
+  STARTER
+  PROFESSIONAL
+  BUSINESS
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+enum PublicScanStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum TargetEnvironment {
+  PRODUCTION
+  STAGING
+  TESTING
+  LOCAL_LAB
+}
+
+enum TargetStatus {
+  PENDING_VERIFICATION
+  VERIFICATION_REQUIRED
+  VERIFIED
+  APPROVED_PASSIVE
+  APPROVED_DEEP
+  SUSPENDED
+  EXPIRED
+}
+
+enum VerificationMethod {
+  DNS_TXT
+  HTTP_FILE
+  INTEGRATION_TOKEN
+  AGENT
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  FAILED
+  EXPIRED
+}
+
+enum AssessmentMode {
+  PASSIVE
+  DEEP
+}
+
+enum AssessmentStatus {
+  PENDING_APPROVAL
+  APPROVED
+  RUNNING
+  COMPLETED
+  CANCELLED
+  EXPIRED
+  FAILED
+}
+
+enum TestMethod {
+  PASSIVE_HTTP
+  TLS_INSPECTION
+  SECURITY_HEADERS
+  COOKIE_INSPECTION
+  SCRIPT_INVENTORY
+  WEBSITE_CRAWL
+  CHECKOUT_DISCOVERY
+  PROVIDER_DETECTION
+  WEBHOOK_VALIDATION
+  PAYMENT_LOGIC
+  FULFILMENT_AUTHORIZATION
+  API_SECURITY_ACTIVE
+  ZAP_BASELINE
+}
+
+enum ScopeRuleType {
+  INCLUDE
+  EXCLUDE
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum PaymentTestStatus {
+  NOT_RUN
+  PASSED
+  FAILED
+  ERROR
+  SKIPPED
+}
+
+enum Severity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+  INFORMATIONAL
+}
+
+enum Confidence {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum FindingStatus {
+  CONFIRMED
+  SUSPECTED
+  NEEDS_MANUAL_REVIEW
+  NOT_TESTED
+  FALSE_POSITIVE
+  FIXED
+  RETEST_PASSED
+}
+
+enum FindingSource {
+  PUBLIC_OBSERVATION
+  DEEP_TEST
+  RESEARCH_LAB
+}
+
+enum EvidenceKind {
+  HTTP_METADATA
+  SCREENSHOT
+  LOG
+  STATE_HISTORY
+  NOTE
+}
+
+enum ReportFormat {
+  PDF
+  JSON
+  CSV
+}
+
+// ──────────────────────── Identity & tenancy ────────────────────────
+
+model User {
+  id               String       @id @default(uuid()) @db.Uuid
+  email            String       @unique
+  name             String
+  passwordHash     String
+  platformRole     PlatformRole @default(USER)
+  mfaEnabled       Boolean      @default(false)
+  mfaSecretEnc     String?
+  mfaPendingSecret String?
+  mfaLastUsedStep  Int? // last accepted TOTP time-step; blocks code replay
+  failedLoginCount Int          @default(0)
+  lockedUntil      DateTime?    @db.Timestamptz(3)
+  lastLoginAt      DateTime?    @db.Timestamptz(3)
+  timezone         String       @default("UTC")
+  locale           String       @default("en")
+  createdAt        DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime     @updatedAt @db.Timestamptz(3)
+
+  sessions          Session[]
+  memberships       OrganizationMember[]
+  targetsCreated    Target[]              @relation("TargetCreatedBy")
+  assessmentsOwned  Assessment[]          @relation("AssessmentOwner")
+  assessmentsApproved Assessment[]        @relation("AssessmentApprover")
+  authorizations    AuthorizationRecord[]
+  notifications     Notification[]
+  auditLogs         AuditLog[]
+  apiKeysCreated    APIKey[]
+  reportsGenerated  Report[]
+  publicScans       PublicScan[]
+}
+
+model Session {
+  id          String    @id @default(uuid()) @db.Uuid
+  tokenHash   String    @unique
+  userId      String    @db.Uuid
+  mfaVerified Boolean   @default(false)
+  userAgent   String?
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  lastSeenAt  DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt   DateTime  @db.Timestamptz(3)
+  revokedAt   DateTime? @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Organization {
+  id                String           @id @default(uuid()) @db.Uuid
+  name              String
+  slug              String           @unique
+  plan              SubscriptionPlan @default(STARTER)
+  dataRetentionDays Int              @default(365)
+  createdAt         DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime         @updatedAt @db.Timestamptz(3)
+
+  members        OrganizationMember[]
+  targets        Target[]
+  assessments    Assessment[]
+  authorizations AuthorizationRecord[]
+  scanJobs       ScanJob[]
+  scanResults    ScanResult[]
+  paymentTests   PaymentTest[]
+  findings       Finding[]
+  evidence       Evidence[]
+  reports        Report[]
+  auditLogs      AuditLog[]
+  notifications  Notification[]
+  apiKeys        APIKey[]
+  integrations   Integration[]
+  subscription   Subscription?
+  publicScans    PublicScan[]
+  labMerchants   LabMerchant[]
+}
+
+model Role {
+  id          String  @id @default(uuid()) @db.Uuid
+  key         String  @unique
+  name        String
+  description String
+  privileged  Boolean @default(false)
+
+  permissions RolePermission[]
+  members     OrganizationMember[]
+}
+
+model Permission {
+  id          String @id @default(uuid()) @db.Uuid
+  key         String @unique
+  description String
+
+  roles RolePermission[]
+}
+
+model RolePermission {
+  roleId       String @db.Uuid
+  permissionId String @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model OrganizationMember {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  userId         String   @db.Uuid
+  roleKey        String
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role         Role         @relation(fields: [roleKey], references: [key])
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+// ───────────────────── Public passive scanner (Mode A) ─────────────────────
+// Deliberately independent of Target/DomainVerification/AuthorizationRecord:
+// this is the unauthenticated-target, passive-only public scanner. It never
+// requires domain ownership proof, because it only observes what any visitor's
+// browser already receives (headers, TLS handshake metadata, DNS records,
+// cookie flags, script tags). It never performs active/state-changing checks.
+// Deep testing (webhook validation, payment logic, fulfilment, active API
+// checks) still requires a verified+approved Target — see Assessment below.
+
+model PublicScan {
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
+  createdById    String           @db.Uuid
+  url            String // as submitted (origin only is used)
+  host           String // normalised ASCII host actually requested
+  status         PublicScanStatus @default(RUNNING)
+  modules        Json // per-module findings: availability, tls, headers, cookies, dns, scripts
+  overallRiskScore Int?           // 0-100 heuristic summary; not a CVSS score
+  error          String?
+  startedAt      DateTime         @default(now()) @db.Timestamptz(3)
+  completedAt    DateTime?        @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User         @relation(fields: [createdById], references: [id])
+
+  @@index([organizationId, startedAt])
+}
+
+// ─────────────────────── Targets & authorization ───────────────────────
+
+model Target {
+  id                     String            @id @default(uuid()) @db.Uuid
+  organizationId         String            @db.Uuid
+  url                    String
+  domain                 String // ASCII (punycode) hostname, lower-case
+  displayDomain          String // Unicode form for display
+  businessName           String
+  websitePlatform        String?
+  ecommercePlatform      String?
+  paymentProvider        String?
+  environment            TargetEnvironment
+  status                 TargetStatus      @default(PENDING_VERIFICATION)
+  approvedScope          String[] // host patterns: "shop.example.com" or "*.example.com"
+  ownerAuthorizerName    String
+  ownerAuthorizerTitle   String
+  assessmentContactName  String
+  assessmentContactEmail String
+  verifiedAt             DateTime?         @db.Timestamptz(3)
+  verificationExpiresAt  DateTime?         @db.Timestamptz(3)
+  createdById            String            @db.Uuid
+  createdAt              DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime          @updatedAt @db.Timestamptz(3)
+
+  organization   Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy      User                  @relation("TargetCreatedBy", fields: [createdById], references: [id])
+  verifications  DomainVerification[]
+  authorizations AuthorizationRecord[]
+  assessments    Assessment[]
+  labMerchant    LabMerchant?
+
+  @@unique([organizationId, domain, environment])
+  @@index([organizationId, status])
+}
+
+model DomainVerification {
+  id            String             @id @default(uuid()) @db.Uuid
+  targetId      String             @db.Uuid
+  method        VerificationMethod
+  token         String // public challenge value; not a secret
+  status        VerificationStatus @default(PENDING)
+  attempts      Int                @default(0)
+  failureReason String?
+  lastCheckedAt DateTime?          @db.Timestamptz(3)
+  verifiedAt    DateTime?          @db.Timestamptz(3)
+  expiresAt     DateTime           @db.Timestamptz(3)
+  createdAt     DateTime           @default(now()) @db.Timestamptz(3)
+
+  target Target @relation(fields: [targetId], references: [id], onDelete: Cascade)
+
+  @@index([targetId, status])
+}
+
+model AuthorizationRecord {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String       @db.Uuid
+  targetId        String       @db.Uuid
+  authorizedById  String       @db.Uuid
+  kind            String // TARGET_PASSIVE | TARGET_DEEP | ASSESSMENT
+  authorizerName  String
+  authorizerTitle String
+  attestationText String
+  attestationHash String // SHA-256 of the canonical attestation payload
+  scopeSnapshot   Json
+  allowedMethods  TestMethod[]
+  validFrom       DateTime     @db.Timestamptz(3)
+  validUntil      DateTime     @db.Timestamptz(3)
+  revokedAt       DateTime?    @db.Timestamptz(3)
+  createdAt       DateTime     @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  target       Target       @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  authorizedBy User         @relation(fields: [authorizedById], references: [id])
+  assessment   Assessment?
+
+  @@index([organizationId, targetId])
+}
+
+// ─────────────────────────── Assessments ───────────────────────────
+
+model Assessment {
+  id                    String            @id @default(uuid()) @db.Uuid
+  organizationId        String            @db.Uuid
+  targetId              String            @db.Uuid
+  ownerId               String            @db.Uuid
+  reference             String            @unique
+  name                  String
+  mode                  AssessmentMode
+  environment           TargetEnvironment
+  status                AssessmentStatus  @default(PENDING_APPROVAL)
+  allowedMethods        TestMethod[]
+  rateLimitPerMinute    Int
+  maxConcurrency        Int               @default(1)
+  startsAt              DateTime          @db.Timestamptz(3)
+  expiresAt             DateTime          @db.Timestamptz(3)
+  notes                 String?
+  approvedById          String?           @db.Uuid
+  approvedAt            DateTime?         @db.Timestamptz(3)
+  startedAt             DateTime?         @db.Timestamptz(3)
+  completedAt           DateTime?         @db.Timestamptz(3)
+  authorizationRecordId String?           @unique @db.Uuid
+  createdAt             DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime          @updatedAt @db.Timestamptz(3)
+
+  organization        Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  target              Target               @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  owner               User                 @relation("AssessmentOwner", fields: [ownerId], references: [id])
+  approvedBy          User?                @relation("AssessmentApprover", fields: [approvedById], references: [id])
+  authorizationRecord AuthorizationRecord? @relation(fields: [authorizationRecordId], references: [id])
+  scopeRules          AssessmentScope[]
+  scanJobs            ScanJob[]
+  paymentTests        PaymentTest[]
+  findings            Finding[]
+  evidence            Evidence[]
+  reports             Report[]
+
+  @@index([organizationId, status])
+  @@index([targetId])
+}
+
+model AssessmentScope {
+  id           String        @id @default(uuid()) @db.Uuid
+  assessmentId String        @db.Uuid
+  type         ScopeRuleType
+  hostPattern  String
+  pathPrefix   String?
+  createdAt    DateTime      @default(now()) @db.Timestamptz(3)
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([assessmentId])
+}
+
+model ScanJob {
+  id             String     @id @default(uuid()) @db.Uuid
+  organizationId String     @db.Uuid
+  assessmentId   String     @db.Uuid
+  method         TestMethod
+  status         JobStatus  @default(QUEUED)
+  progress       Int        @default(0)
+  dedupeKey      String     @unique
+  queueJobId     String?
+  attempts       Int        @default(0)
+  error          String?
+  startedAt      DateTime?  @db.Timestamptz(3)
+  finishedAt     DateTime?  @db.Timestamptz(3)
+  createdAt      DateTime   @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assessment   Assessment   @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  results      ScanResult[]
+
+  @@index([organizationId, status])
+  @@index([assessmentId])
+}
+
+model ScanResult {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  scanJobId      String   @db.Uuid
+  module         String
+  data           Json
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  scanJob      ScanJob      @relation(fields: [scanJobId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([scanJobId])
+}
+
+// ───────────────────────── Payment testing ─────────────────────────
+
+model PaymentProvider {
+  id                  String  @id @default(uuid()) @db.Uuid
+  key                 String  @unique
+  name                String
+  detectionSignatures Json
+  docsUrl             String?
+}
+
+model PaymentTest {
+  id                    String            @id @default(uuid()) @db.Uuid
+  organizationId        String            @db.Uuid
+  assessmentId          String            @db.Uuid
+  testCode              String // PP-001 … PP-012
+  name                  String
+  requiredAuthorization AssessmentMode
+  environment           TargetEnvironment
+  status                PaymentTestStatus @default(NOT_RUN)
+  expectedResult        String
+  observedResult        String?
+  severity              Severity?
+  startedAt             DateTime?         @db.Timestamptz(3)
+  finishedAt            DateTime?         @db.Timestamptz(3)
+  createdAt             DateTime          @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assessment   Assessment   @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  evidence     Evidence[]
+
+  @@index([organizationId])
+  @@index([assessmentId, testCode])
+}
+
+// ───────────────────── Mock merchant lab (PP-001…012 target) ─────────────────────
+// PP-001…012 test real payment-logic/webhook/fulfilment vulnerability CLASSES —
+// e.g. "does the backend mark an order paid from an unverified signal?" Running
+// that against a real third party's real payment gateway would require either
+// forging real provider traffic against them (an attack, not a test) or their
+// gateway's cooperation (out of scope here). Instead each organization gets its
+// own built-in mock merchant: synthetic customers/orders plus a mock payment
+// provider and fulfilment queue, wired through the existing LOCAL_LAB Target
+// path (so it is still gated by the same verification+MFA+approval pipeline).
+// insecureMode defaults true so the vulnerability is reproducible out of the
+// box, as the spec asks ("demonstrate secure and vulnerable behaviours"); it
+// can be flipped off to show the same PP test passing once "fixed".
+
+enum LabOrderStatus {
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+  FULFILLED
+}
+
+model LabMerchant {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  targetId       String   @unique @db.Uuid
+  webhookSecret  String // signs/verifies mock provider webhook events; never returned by the API
+  insecureMode   Boolean  @default(true)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  organization  Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  target        Target            @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  customers     LabCustomer[]
+  orders        LabOrder[]
+  webhookEvents LabWebhookEvent[]
+}
+
+model LabCustomer {
+  id         String   @id @default(uuid()) @db.Uuid
+  merchantId String   @db.Uuid
+  email      String
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  merchant LabMerchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  orders   LabOrder[]
+
+  @@index([merchantId])
+}
+
+model LabOrder {
+  id            String         @id @default(uuid()) @db.Uuid
+  merchantId    String         @db.Uuid
+  customerId    String         @db.Uuid
+  amountCents   Int
+  currency      String
+  status        LabOrderStatus @default(PENDING)
+  providerTxnId String?
+  fulfilledAt   DateTime?      @db.Timestamptz(3)
+  createdAt     DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime       @updatedAt @db.Timestamptz(3)
+
+  merchant      LabMerchant       @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  customer      LabCustomer       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  webhookEvents LabWebhookEvent[]
+
+  @@index([merchantId, status])
+}
+
+model LabWebhookEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  merchantId  String    @db.Uuid
+  orderId     String?   @db.Uuid
+  eventId     String // provider-style idempotency key
+  type        String
+  payload     Json
+  processedAt DateTime? @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+
+  merchant LabMerchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  order    LabOrder?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@unique([merchantId, eventId])
+  @@index([merchantId])
+}
+
+// ─────────────────────── Findings & evidence ───────────────────────
+
+model Vulnerability {
+  id              String   @id @default(uuid()) @db.Uuid
+  code            String   @unique
+  title           String
+  description     String
+  defaultSeverity Severity
+  cwe             String?
+  owaspReference  String?
+  remediation     String
+  retestGuidance  String
+
+  findings Finding[]
+}
+
+model Finding {
+  id                 String        @id @default(uuid()) @db.Uuid
+  organizationId     String        @db.Uuid
+  assessmentId       String        @db.Uuid
+  vulnerabilityId    String?       @db.Uuid
+  title              String
+  description        String
+  affectedComponent  String
+  technicalDetails   String
+  businessImpact     String
+  severity           Severity
+  confidence         Confidence
+  status             FindingStatus
+  source             FindingSource
+  cvssVector         String?
+  cvssScore          Float?
+  severityRationale  String
+  recommendation     String
+  retestInstructions String
+  resolvedAt         DateTime?     @db.Timestamptz(3)
+  createdAt          DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime      @updatedAt @db.Timestamptz(3)
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assessment    Assessment     @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  vulnerability Vulnerability? @relation(fields: [vulnerabilityId], references: [id])
+  evidence      Evidence[]
+
+  @@index([organizationId, severity])
+  @@index([organizationId, status])
+  @@index([assessmentId])
+}
+
+model Evidence {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @db.Uuid
+  assessmentId   String            @db.Uuid
+  findingId      String?           @db.Uuid
+  paymentTestId  String?           @db.Uuid
+  kind           EvidenceKind
+  title          String
+  environment    TargetEnvironment
+  mimeType       String
+  sizeBytes      Int
+  storagePath    String?
+  content        Json?
+  sha256         String
+  previousHash   String? // hash chain per assessment → tamper evidence
+  redacted       Boolean           @default(true)
+  capturedAt     DateTime          @db.Timestamptz(3)
+  retentionUntil DateTime          @db.Timestamptz(3)
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assessment   Assessment   @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  finding      Finding?     @relation(fields: [findingId], references: [id], onDelete: SetNull)
+  paymentTest  PaymentTest? @relation(fields: [paymentTestId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([assessmentId, capturedAt])
+}
+
+model Report {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  assessmentId   String       @db.Uuid
+  format         ReportFormat
+  status         JobStatus    @default(QUEUED)
+  storagePath    String?
+  sha256         String?
+  generatedById  String       @db.Uuid
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  completedAt    DateTime?    @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assessment   Assessment   @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  generatedBy  User         @relation(fields: [generatedById], references: [id])
+
+  @@index([organizationId])
+}
+
+// ───────────────────────── Platform services ─────────────────────────
+
+model AuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String?  @db.Uuid
+  actorId        String?  @db.Uuid
+  action         String
+  entityType     String
+  entityId       String?
+  metadata       Json     @default("{}")
+  requestId      String?
+  ipHash         String?
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor        User?         @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([actorId])
+}
+
+model Notification {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  userId         String    @db.Uuid
+  type           String
+  title          String
+  body           String
+  readAt         DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+}
+
+model APIKey {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  name           String
+  prefix         String
+  keyHash        String    @unique
+  scopes         String[]
+  createdById    String    @db.Uuid
+  lastUsedAt     DateTime? @db.Timestamptz(3)
+  expiresAt      DateTime? @db.Timestamptz(3)
+  revokedAt      DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User         @relation(fields: [createdById], references: [id])
+
+  @@index([organizationId])
+}
+
+model Integration {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  type           String
+  name           String
+  configEnc      String // AES-256-GCM encrypted JSON
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+}
+
+// Customer billing for the SaaS itself. Deliberately isolated from every
+// payment-testing table: no relation to PaymentTest / Evidence / Finding.
+model Subscription {
+  id                  String             @id @default(uuid()) @db.Uuid
+  organizationId      String             @unique @db.Uuid
+  plan                SubscriptionPlan
+  status              SubscriptionStatus @default(TRIALING)
+  currentPeriodEnd    DateTime?          @db.Timestamptz(3)
+  externalCustomerRef String?
+  createdAt           DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
