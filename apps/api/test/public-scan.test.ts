@@ -38,7 +38,7 @@ describe('public scanner — no ownership verification required', () => {
   it('runs a passive scan against a public-style site with zero Target/verification records', async () => {
     const c = await signupWithOrg();
 
-    let body = '<html><head><link rel="stylesheet"></head><body><script src="/app.js"></script><script src="https://cdn.example/jquery-1.9.1.min.js"></script></body></html>';
+    let body = '<html><head><link rel="stylesheet"></head><body><form action="/checkout" method="post"><input name="amount"><input name="currency"><input name="order_id"></form><a href="/cart">Cart</a><script src="/app.js"></script><script src="https://cdn.example/jquery-1.9.1.min.js"></script></body></html>';
     const site = await startLabSite((req, res) => {
       res.writeHead(200, {
         'content-type': 'text/html',
@@ -67,6 +67,12 @@ describe('public scanner — no ownership verification required', () => {
       expect(byModule('scripts').data.scripts).toEqual(
         expect.arrayContaining([expect.objectContaining({ origin: 'third-party' }), expect.objectContaining({ origin: 'same-origin' })]),
       );
+      // URL-only scan also runs the safe Part B-style checks without target setup/forms.
+      expect(byModule('public_risk_indicators').findings.some((f) => f.code === 'CLIENT_SUBMITTED_PAYMENT_FIELDS')).toBe(true);
+      expect(byModule('public_risk_indicators').findings.some((f) => f.code === 'CLIENT_SUBMITTED_OBJECT_IDENTIFIERS')).toBe(true);
+      expect(byModule('checkout_discovery').data.links).toContain(new URL('/cart', site.url).toString());
+      expect(byModule('active_indicators').data.pathsProbed).toBeGreaterThan(0);
+      expect(byModule('provider_detection')).toBeDefined();
 
       // The defining property: this scan created no Target/verification/authorization
       // for this organization. Scoped to c.orgId rather than the whole table, since
