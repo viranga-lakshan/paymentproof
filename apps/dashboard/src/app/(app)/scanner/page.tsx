@@ -79,6 +79,8 @@ export default function WebsiteScannerPage() {
   const crawlReport = crawlModule?.data as unknown as WebsiteCrawlReport | undefined;
   const otherModules = activeScan?.modules?.filter((m) => m.module !== 'website_crawl') ?? [];
   const findings = otherModules.flatMap((module) => module.findings.map((finding) => ({ ...finding, module: module.module })));
+  const shadowLab = activeScan?.modules?.find((module) => module.module === 'shadow_security_lab');
+  const shadowScenarios = (shadowLab?.data as { scenarios?: Array<{ id: string; category: string; title: string; status: string; targetEvidence: string[]; simulatedCheck: string; result: string; limitation: string }> } | undefined)?.scenarios ?? [];
 
   return (
     <>
@@ -229,6 +231,43 @@ export default function WebsiteScannerPage() {
                   </Table>
                 )}
               </Card>
+
+              {shadowScenarios.length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Shadow Security Lab</CardTitle>
+                    <CardDescription>
+                      Isolated simulation recipes based on public observations. These are not tests of the target backend and do not confirm vulnerabilities.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      <Badge tone="ok">No active requests sent</Badge>
+                      <Badge tone="neutral">No remote database access</Badge>
+                      <Badge tone="neutral">No remote state changes</Badge>
+                    </div>
+                    {shadowScenarios.map((scenario) => (
+                      <div key={scenario.id} className="rounded-lg border border-border p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-medium text-fg">{scenario.title}</p>
+                            <p className="text-xs text-muted">{scenario.id} · {scenario.category.replaceAll('_', ' ')}</p>
+                          </div>
+                          <Badge tone={scenario.status === 'REVIEW_REQUIRED' ? 'warn' : 'neutral'}>
+                            {scenario.status.replaceAll('_', ' ')}
+                          </Badge>
+                        </div>
+                        <p className="mt-2 text-xs text-muted">{scenario.simulatedCheck}</p>
+                        {scenario.targetEvidence.length > 0 && (
+                          <p className="mt-2 break-all text-xs text-muted">Public references: {scenario.targetEvidence.join(', ')}</p>
+                        )}
+                        <p className="mt-2 text-xs text-fg">{scenario.result}</p>
+                        <p className="mt-1 text-xs text-muted">Limit: {scenario.limitation}</p>
+                      </div>
+                    ))}
+                  </CardContent>
+                </Card>
+              )}
 
               <Card>
                 <CardHeader>
