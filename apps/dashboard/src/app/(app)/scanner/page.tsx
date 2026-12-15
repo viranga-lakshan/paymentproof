@@ -29,7 +29,7 @@ function downloadReportFile(filename: string, content: string, contentType: stri
 }
 
 function csvCell(value: unknown): string {
-  const text = typeof value === 'string' ? value : JSON.stringify(value ?? '');
+  const text = typeof value === 'string' ? value : JSON.stringify(value ?? '') ?? '';
   return `"${text.replace(/"/g, '""')}"`;
 }
 
@@ -243,7 +243,7 @@ export default function WebsiteScannerPage() {
                       <div className="flex flex-wrap gap-2">
                         <Button
                           type="button"
-                          variant="outline"
+                          variant="secondary"
                           size="sm"
                           onClick={() => downloadReportFile(
                             `paymentproof-${activeScan.host}-${activeScan.id}.json`,
@@ -270,7 +270,7 @@ export default function WebsiteScannerPage() {
                         </Button>
                         <Button
                           type="button"
-                          variant="outline"
+                          variant="secondary"
                           size="sm"
                           onClick={() => {
                             const rows = [
