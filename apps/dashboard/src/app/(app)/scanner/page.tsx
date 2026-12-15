@@ -66,7 +66,7 @@ export default function WebsiteScannerPage() {
     <>
       <PageHeader
         title="Website Security Scanner"
-        description="Run a one-click, read-only security review of a public website, including configuration, frontend exposure, checkout indicators and payment-risk signals."
+        description="Run Part A public inspection and Part B non-destructive security indicators from one public URL, without target registration or assessment approval forms."
       />
 
       {can('publicscan.create') && (
@@ -75,7 +75,7 @@ export default function WebsiteScannerPage() {
             <div>
               <CardTitle>Start website security scan</CardTitle>
               <CardDescription>
-                Read-only checks only. Payment and order logic indicators are inferred from public evidence; no transactions, forms or protected endpoints are modified.
+                Part A and safe Part B checks run automatically. Payment/order risks are assessed from public evidence; no forms are submitted and no transactions or orders are changed.
               </CardDescription>
             </div>
           </CardHeader>
@@ -152,7 +152,7 @@ export default function WebsiteScannerPage() {
             </Card>
           ) : !activeScan ? (
             <Card>
-              <EmptyState icon={Globe} title="Select or run a website scan" description="Full page-by-page crawl inventory, API discovery, and frontend source findings appear here." />
+              <EmptyState icon={Globe} title="Select or run a website scan" description="Part A inventory, safe Part B indicators, checkout/provider discovery, findings and evidence appear here." />
             </Card>
           ) : activeScan.status === 'FAILED' ? (
             <Card>
