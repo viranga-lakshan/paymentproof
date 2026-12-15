@@ -222,7 +222,7 @@ export function CrawlReportViewer({ report }: { report: WebsiteCrawlReport }) {
                       <div className="sm:col-span-2 lg:col-span-3"><p className="text-muted">SHA-256 fingerprint</p><p className="mt-0.5 break-all font-mono text-fg">{String(evidence.tokenFingerprint ?? 'not available')}</p></div>
                       <div className="sm:col-span-2 lg:col-span-3"><p className="text-muted">Claim names</p><p className="mt-0.5 break-all font-mono text-fg">{claimKeys.length ? claimKeys.join(', ') : 'No decoded claims'}</p></div>
                     </div>
-                    {evidence.safeClaims && (
+                    {Boolean(evidence.safeClaims) && (
                       <details className="mt-3">
                         <summary className="cursor-pointer text-xs font-medium text-muted">View redacted safe claims</summary>
                         <pre className="mt-2 overflow-x-auto rounded bg-surface-2 p-2 text-[11px] text-muted">{JSON.stringify(evidence.safeClaims, null, 2)}</pre>

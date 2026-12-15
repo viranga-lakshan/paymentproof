@@ -13,17 +13,17 @@ export function partCReviewModule(
   responseHeaders: Record<string, string | string[] | undefined> = {},
 ): ScanModule {
   const findings: ScanFinding[] = [];
-  const scripts = [...html.matchAll(/<script\\b([^>]*)>([\\s\\S]*?)<\\/script>/gi)];
-  const scriptSources = [...html.matchAll(/<script\\b[^>]*\\bsrc\\s*=\\s*["']([^"']+)["']/gi)]
-    .map((m) => { try { return new URL(m[1], pageUrl).toString(); } catch { return ''; } })
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  const scriptSources = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)]
+    .map((m) => { try { return new URL(m[1] ?? '', pageUrl).toString(); } catch { return ''; } })
     .filter(Boolean);
-  const inlineJs = scripts.map((m) => m[2] ?? '').join('\\n');
-  const inspectable = html + '\\n' + inlineJs;
+  const inlineJs = scripts.map((m) => m[2] ?? '').join('\n');
+  const inspectable = html + '\n' + inlineJs;
 
   const add = (finding: ScanFinding) => findings.push(finding);
 
-  if (/\\b(?:localStorage|sessionStorage)\\s*\\.\\s*setItem\\s*\\(\\s*["'][^"']*(?:token|jwt|access|refresh)[^"']*["']/i.test(inspectable) ||
-      /localStorage\\s*\\[\\s*["'][^"']*(?:token|jwt)[^"']*["']\\s*\\]/i.test(inspectable)) {
+  if (/\b(?:localStorage|sessionStorage)\s*\.\s*setItem\s*\(\s*["'][^"']*(?:token|jwt|access|refresh)[^"']*["']/i.test(inspectable) ||
+      /localStorage\s*\[\s*["'][^"']*(?:token|jwt)[^"']*["']\s*\]/i.test(inspectable)) {
     add({
       code: 'PART_C_TOKEN_BROWSER_STORAGE',
       title: 'Authentication token may be stored in browser storage',
@@ -34,7 +34,7 @@ export function partCReviewModule(
     });
   }
 
-  if (/\\beval\\s*\\(|new\\s+Function\\s*\\(|document\\.write\\s*\\(/i.test(inlineJs)) {
+  if (/\beval\s*\(|new\s+Function\s*\(|document\.write\s*\(/i.test(inlineJs)) {
     add({
       code: 'PART_C_DYNAMIC_CODE_EXECUTION',
       title: 'Dynamic JavaScript execution pattern detected',
@@ -45,7 +45,7 @@ export function partCReviewModule(
     });
   }
 
-  if (/addEventListener\\s*\\(\\s*["']message["'][\\s\\S]{0,500}?postMessage|postMessage\\s*\\([\\s\\S]{0,300}?["']\\*["']/i.test(inspectable)) {
+  if (/addEventListener\s*\(\s*["']message["'][\s\S]{0,500}?postMessage|postMessage\s*\([\s\S]{0,300}?["']\*["']/i.test(inspectable)) {
     add({
       code: 'PART_C_POSTMESSAGE_REVIEW',
       title: 'Cross-window messaging pattern needs origin validation review',
@@ -56,9 +56,9 @@ export function partCReviewModule(
     });
   }
 
-  const sourceMaps = [...html.matchAll(/(?:src|href)\\s*=\\s*["']([^"']+\\.map(?:\\?[^"']*)?)["']/gi)]
+  const sourceMaps = [...html.matchAll(/(?:src|href)\s*=\s*["']([^"']+\.map(?:\?[^"']*)?)["']/gi)]
     .map((m) => m[1]);
-  if (sourceMaps.length || /sourceMappingURL=([^\\s*]+)/i.test(inspectable)) {
+  if (sourceMaps.length || /sourceMappingURL=([^\s*]+)/i.test(inspectable)) {
     add({
       code: 'PART_C_SOURCE_MAP_REFERENCE',
       title: 'Public source-map reference detected',
@@ -70,7 +70,7 @@ export function partCReviewModule(
     });
   }
 
-  const debugRoutes = [...inspectable.matchAll(/["'](\\/(?:api\\/)?(?:debug|debugger|internal|admin\\/debug|actuator|swagger|api-docs)(?:\\/[^"']*)?)["']/gi)]
+  const debugRoutes = [...inspectable.matchAll(/["'](\/(?:api\/)?(?:debug|debugger|internal|admin\/debug|actuator|swagger|api-docs)(?:\/[^"']*)?)["']/gi)]
     .map((m) => m[1]);
   if (debugRoutes.length) {
     add({

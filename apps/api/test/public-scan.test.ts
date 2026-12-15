@@ -71,7 +71,7 @@ describe('public scanner — no ownership verification required', () => {
       expect(byModule('public_risk_indicators').findings.some((f) => f.code === 'CLIENT_SUBMITTED_PAYMENT_FIELDS')).toBe(true);
       expect(byModule('public_risk_indicators').findings.some((f) => f.code === 'CLIENT_SUBMITTED_OBJECT_IDENTIFIERS')).toBe(true);
       expect(byModule('checkout_discovery').data.links).toContain(new URL('/cart', site.url).toString());
-      expect(byModule('active_indicators').data.pathsProbed).toBeGreaterThan(0);
+      expect((byModule('active_indicators').data.pathsProbed as string[]).length).toBeGreaterThan(0);
       expect(byModule('provider_detection')).toBeDefined();
 
       // The defining property: this scan created no Target/verification/authorization

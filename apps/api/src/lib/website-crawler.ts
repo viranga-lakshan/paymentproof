@@ -779,7 +779,7 @@ function analyzeSourceContent(
         expiry: exp === undefined ? 'not present' : formatJwtTimestamp(exp),
         issuedAt: iat === undefined ? 'not present' : formatJwtTimestamp(iat),
         notBefore: nbf === undefined ? 'not present' : formatJwtTimestamp(nbf),
-        signaturePresent: raw.split('.').length === 3 && raw.split('.')[2].length > 0,
+        signaturePresent: raw.split('.').length === 3 && (raw.split('.')[2]?.length ?? 0) > 0,
         note: 'Bearer token value intentionally redacted; signature and server-side validity were not tested.',
       };
 
