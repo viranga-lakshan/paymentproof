@@ -14,6 +14,7 @@ export function apiSecurityIntelligenceModule(report: WebsiteCrawlReport): ScanM
     if (!unique.has(key)) unique.set(key, api);
   }
   const apis = [...unique.values()];
+  const sensitiveFields = /^(?:email|phone|phone_number|address|date_of_birth|dob|ssn|passport|access_token|refresh_token|password|secret|api_key)$/i;
   const endpointReviews = apis.map((api) => {
     const methods = api.methods.map((method) => method.toUpperCase());
     const stateChanging = methods.some((method) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method));
@@ -38,7 +39,6 @@ export function apiSecurityIntelligenceModule(report: WebsiteCrawlReport): ScanM
     };
   });
   const mutationMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-  const sensitiveFields = /^(?:email|phone|phone_number|address|date_of_birth|dob|ssn|passport|access_token|refresh_token|password|secret|api_key)$/i;
 
   const sensitiveResponseApis = apis.filter((api) =>
     api.responseFields.some((field) => sensitiveFields.test(field)) && api.authIndicators.length === 0,
