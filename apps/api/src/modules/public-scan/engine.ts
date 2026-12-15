@@ -4,6 +4,7 @@ import { availabilityModule, cookiesModule, dnsModule, headersModule, scoreOf, s
 import { websiteCrawlModule } from '../../lib/website-crawler';
 import { publicRiskIndicatorsModule } from '../../lib/public-risk-indicators';
 import { activeIndicatorsModule } from '../../lib/active-indicators';
+import { partCReviewModule } from '../../lib/part-c-review';
 import { checkoutDiscoveryModule, providerDetectionModule } from '../../lib/checkout-discovery';
 
 /**
@@ -78,6 +79,7 @@ export async function runPublicScan(
     await dnsModule(finalUrl.hostname),
     scriptsModule(html, finalUrl),
     publicRiskIndicatorsModule(html, finalUrl, res.headers as Record<string, string | string[] | undefined>),
+    partCReviewModule(html, finalUrl, res.headers as Record<string, string | string[] | undefined>),
     checkoutDiscoveryModule(html, finalUrl),
     await providerDetectionModule(html, finalUrl),
     await activeIndicatorsModule(finalUrl, html, crawlPolicy),
