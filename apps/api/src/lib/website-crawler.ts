@@ -708,7 +708,7 @@ function analyzeSourceContent(
   const findings: PageSecurityFinding[] = [];
   const seenCodes = new Set<string>();
   const pushOnce = (f: PageSecurityFinding) => {
-    const dedupe = `${f.code}:${artifactUrl}:${String(f.evidence.tokenFingerprint ?? f.evidence.location?.toString?.() ?? '')}`;
+    const dedupe = `${f.code}:${artifactUrl}:${String(f.evidence.tokenFingerprint ?? '')}`;
     if (seenCodes.has(dedupe)) return;
     seenCodes.add(dedupe);
     findings.push(f);
