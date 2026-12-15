@@ -6,6 +6,7 @@ import ipaddr from 'ipaddr.js';
 import { audit } from '../../lib/audit';
 import { tenant } from '../../lib/context';
 import { notFound, unprocessable } from '../../lib/errors';
+import { logger } from '../../lib/logger';
 import { isLabHostAllowed } from '../../lib/network';
 import { pageArgs, parse } from '../../lib/validate';
 import { requireAuth, requireOrg, requirePermission } from '../../middleware/auth';
@@ -86,18 +87,29 @@ publicScanRouter.post('/', publicScanLimiter, requirePermission('publicscan.crea
   });
   await audit(req, { action: 'publicscan.started', entityType: 'PublicScan', entityId: scan.id, metadata: { url: url.toString(), host } });
 
+  // Fire-and-forget: a full crawl can take well over a minute, so the request
+  // returns immediately with the RUNNING row and the dashboard polls GET /:id
+  // for completion (same pattern as assessments/engine.ts's deep-scan runner).
+  // Holding the HTTP connection open for the whole crawl is what previously
+  // caused the client-side request to be aborted/timed out mid-scan.
+  runScanInBackground(req, scan.id, url.toString(), input.maxPages, input.maxDepth).catch((err) =>
+    logger.error({ err, scanId: scan.id }, 'public scan execution failed'),
+  );
+
+  res.status(202).json({ scan: serialize(scan) });
+});
+
+async function runScanInBackground(req: Parameters<typeof audit>[0], scanId: string, targetUrl: string, maxPages: number | undefined, maxDepth: number | undefined) {
   try {
-    const report = await runPublicScan(url.toString(), { maxPages: input.maxPages, maxDepth: input.maxDepth });
+    const report = await runPublicScan(targetUrl, { maxPages, maxDepth });
     const updated = await prisma.publicScan.update({
-      where: { id: scan.id },
+      where: { id: scanId },
       data: { status: 'COMPLETED', host: report.host, modules: report.modules as unknown as Prisma.InputJsonValue, overallRiskScore: report.overallRiskScore, completedAt: new Date() },
     });
-    await audit(req, { action: 'publicscan.completed', entityType: 'PublicScan', entityId: scan.id, metadata: { overallRiskScore: report.overallRiskScore, findingCount: report.modules.flatMap((m) => m.findings).length } });
-    res.status(201).json({ scan: serialize(updated) });
+    await audit(req, { action: 'publicscan.completed', entityType: 'PublicScan', entityId: updated.id, metadata: { overallRiskScore: report.overallRiskScore, findingCount: report.modules.flatMap((m) => m.findings).length } });
   } catch (e) {
     const message = e instanceof PublicScanError ? e.message : 'The scan could not be completed';
-    const updated = await prisma.publicScan.update({ where: { id: scan.id }, data: { status: 'FAILED', error: message, completedAt: new Date() } });
-    await audit(req, { action: 'publicscan.failed', entityType: 'PublicScan', entityId: scan.id, metadata: { reason: message } });
-    res.status(201).json({ scan: serialize(updated) });
+    await prisma.publicScan.update({ where: { id: scanId }, data: { status: 'FAILED', error: message, completedAt: new Date() } });
+    await audit(req, { action: 'publicscan.failed', entityType: 'PublicScan', entityId: scanId, metadata: { reason: message } });
   }
-});
+}

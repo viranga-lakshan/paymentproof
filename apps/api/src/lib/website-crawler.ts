@@ -179,8 +179,45 @@ const SECRET_PATTERNS: Array<{ code: string; label: string; severity: Severity; 
   { code: 'EXPOSED_GOOGLE_API_KEY', label: 'Google API key in public asset', severity: 'MEDIUM', re: /\bAIza[0-9A-Za-z\-_]{35}\b/ },
   { code: 'EXPOSED_SLACK_WEBHOOK_OR_TOKEN', label: 'Slack token or webhook in public asset', severity: 'HIGH', re: /\bxox[baprs]-[0-9A-Za-z-]{10,48}\b/ },
   { code: 'EXPOSED_RAZORPAY_SECRET', label: 'Hardcoded payment/webhook secret assignment in public JS', severity: 'CRITICAL', re: /\b(?:webhook[_-]?secret|client[_-]?secret|merchant[_-]?secret|api[_-]?secret|private[_-]?key)\s*[:=]\s*["'][A-Za-z0-9_\-+/=]{12,}["']/i },
-  { code: 'EXPOSED_HARDCODED_BEARER_JWT', label: 'Hardcoded JWT bearer token in public asset', severity: 'HIGH', re: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
 ];
+
+// JWT-shaped strings are handled separately from SECRET_PATTERNS (not as a blanket
+// "exposed credential") because a signed JWT is *designed* to travel to the browser --
+// only its HMAC/RSA signing key is secret, never the token itself. Severity depends on
+// what the decoded payload actually claims, so this pattern is checked with claim
+// inspection instead of a flat severity.
+const JWT_SHAPE_RE = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+
+const JWT_IDENTITY_OR_AUTHZ_CLAIM_KEYS = new Set([
+  'email', 'user_id', 'userid', 'phone', 'phone_number', 'ssn',
+  'role', 'roles', 'scope', 'scopes', 'permissions', 'admin', 'is_admin', 'isadmin', 'superuser',
+]);
+
+/** Base64url-decode a JWT segment to its JSON payload, or null if it isn't valid JSON. */
+function decodeJwtSegment(segment: string): Record<string, unknown> | null {
+  try {
+    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    const json = Buffer.from(padded, 'base64').toString('utf8');
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Inspect a decoded JWT payload for identity/authorization claims or a missing expiry. */
+function assessJwtPayloadSensitivity(payload: Record<string, unknown>): { sensitive: boolean; reason: string } {
+  for (const key of Object.keys(payload)) {
+    if (JWT_IDENTITY_OR_AUTHZ_CLAIM_KEYS.has(key.toLowerCase())) {
+      return { sensitive: true, reason: `claim "${key}"` };
+    }
+  }
+  if (!('exp' in payload)) {
+    return { sensitive: true, reason: 'no "exp" (non-expiring token)' };
+  }
+  return { sensitive: false, reason: 'no identity/authorization claims, has expiry' };
+}
 
 const PAYMENT_TRUST_PATTERNS: Array<{ code: string; title: string; severity: Severity; re: RegExp; description: string; recommendation: string }> = [
   {
@@ -350,7 +387,13 @@ export function classifyPage(url: URL, title: string, html: string, isSeed: bool
   if (/\b(checkout|place-order|shipping-address|order-review)\b/.test(pathAndTitle)) {
     categories.add('checkout');
   }
-  if (/\b(payment|pay|billing|gateway|wallet|card-details|invoice)\b/.test(pathAndTitle) || PAYMENT_HOST_OR_SCRIPT_RE.test(html)) {
+  // Payment classification requires actual checkout/payment context on the page itself --
+  // a URL/title keyword, a raw card input, or an on-page checkout/buy action -- not merely
+  // the presence of a payment-provider script, since platforms like Shopify inject scripts
+  // such as the accelerated-checkout snippet globally on every page regardless of its content.
+  const hasCardInput = /<input\b[^>]*\b(?:name|id|autocomplete)\s*=\s*["'](?:card[_-]?number|cc-number|cc-csc|cvv|cvc|pan)["'][^>]*>/i.test(html);
+  const hasCheckoutAction = /\b(?:buy[-_\s]?now|place[-_\s]?order|proceed[-_\s]?to[-_\s]?checkout)\b/i.test(html);
+  if (/\b(payment|pay|billing|gateway|wallet|card-details|invoice)\b/.test(pathAndTitle) || hasCardInput || hasCheckoutAction) {
     categories.add('payment');
   }
   if (/\b(login|log-in|signin|sign-in|auth\/login|session\/new)\b/.test(pathAndTitle) || /<input\b[^>]*\btype\s*=\s*["']password["']/i.test(html)) {
@@ -684,6 +727,50 @@ function analyzeSourceContent(
         recommendation: 'Rotate/revoke the credential immediately and move all secret keys exclusively to server-side environment variables. Only publishable/public keys belong in frontend bundles.',
         evidence: { resourceUrl: artifactUrl, resourceKind: kind, redactedPreview: redactString(preview) },
       });
+    }
+  }
+
+  // 1b. JWT-shaped tokens: severity depends on decoded claims, not just shape (see JWT_SHAPE_RE comment above).
+  {
+    const match = JWT_SHAPE_RE.exec(content);
+    JWT_SHAPE_RE.lastIndex = 0;
+    if (match) {
+      const raw = match[0];
+      const preview = raw.length > 10 ? `${raw.slice(0, 6)}…[REDACTED len=${raw.length}]` : '[REDACTED]';
+      const payloadSegment = raw.split('.')[1];
+      const payload = payloadSegment ? decodeJwtSegment(payloadSegment) : null;
+
+      if (payload === null) {
+        pushOnce({
+          code: 'EXPOSED_HARDCODED_BEARER_JWT',
+          title: 'Hardcoded JWT-shaped token in public asset (payload undecodable)',
+          severity: 'HIGH',
+          description: `A JWT-shaped string was observed inside publicly served ${kind} at ${artifactUrl}, but its payload could not be decoded to verify what it contains.`,
+          recommendation: 'Rotate/revoke the token if it carries authorization, and move any secret keys exclusively to server-side environment variables.',
+          evidence: { resourceUrl: artifactUrl, resourceKind: kind, redactedPreview: redactString(preview) },
+        });
+      } else {
+        const { sensitive, reason } = assessJwtPayloadSensitivity(payload);
+        if (sensitive) {
+          pushOnce({
+            code: 'EXPOSED_HARDCODED_BEARER_JWT',
+            title: 'Hardcoded JWT bearer token with identity/authorization claim in public asset',
+            severity: 'HIGH',
+            description: `A JWT observed inside publicly served ${kind} at ${artifactUrl} decodes to a payload with ${reason}, which may allow impersonation or privilege misuse if replayed.`,
+            recommendation: 'Rotate/revoke the credential immediately and move all secret keys exclusively to server-side environment variables. Only publishable/public, claim-minimal tokens belong in frontend bundles.',
+            evidence: { resourceUrl: artifactUrl, resourceKind: kind, redactedPreview: redactString(preview), claimKeys: Object.keys(payload) },
+          });
+        } else {
+          pushOnce({
+            code: 'PUBLIC_JWT_NO_SENSITIVE_CLAIMS',
+            title: 'Public JWT-shaped token observed (no sensitive claims detected)',
+            severity: 'LOW',
+            description: `A JWT observed inside publicly served ${kind} at ${artifactUrl} decodes to a payload with ${reason} (claims: ${Object.keys(payload).join(', ') || 'none'}). JWTs are designed to travel to the browser; this is expected unless it also carries identity or elevated-scope claims.`,
+            recommendation: 'No action required if this token intentionally carries no identity/authorization data and the signing key remains server-side only. Periodically re-verify as claims evolve.',
+            evidence: { resourceUrl: artifactUrl, resourceKind: kind, redactedPreview: redactString(preview), claimKeys: Object.keys(payload) },
+          });
+        }
+      }
     }
   }
 

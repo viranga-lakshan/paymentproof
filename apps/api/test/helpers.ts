@@ -72,7 +72,16 @@ export async function enableMfa(c: Client) {
 /** Local "lab website" that serves an arbitrary well-known verification body. */
 export async function startLabSite(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void, port = 0) {
   const server = http.createServer(handler);
-  await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
+  // Reject on a listen error (e.g. EADDRINUSE from a leaked server in a prior
+  // run on a fixed port) instead of hanging the test forever waiting on a
+  // listen callback that will never fire.
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
   const boundPort = (server.address() as AddressInfo).port;
   return { url: `http://127.0.0.1:${boundPort}`, port: boundPort, close: () => new Promise<void>((r) => server.close(() => r())) };
 }

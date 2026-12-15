@@ -19,6 +19,20 @@ async function waitForAssessment(c: Client, id: string, status: string, timeoutM
   }
 }
 
+// Public scans now run fire-and-forget in the background (POST responds with
+// the RUNNING row immediately — see public-scan/routes.ts), so this polls
+// GET /:id for completion instead of expecting the finished report inline.
+async function waitForPublicScan(c: Client, id: string, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const res = await call(c, 'get', `/api/v1/public-scans/${id}`).expect(200);
+    const scan = res.body.scan;
+    if (scan.status === 'COMPLETED' || scan.status === 'FAILED') return scan;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for public scan ${id} to finish; last status was ${scan.status}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
 describe('website crawling & public source inspection module', () => {
   it('canonicalizes URLs, strips tracking params, and prevents infinite path-repetition loops', () => {
     const base = new URL('https://shop.example.com/');
@@ -145,9 +159,10 @@ describe('website crawling & public source inspection module', () => {
     }, LAB_CRAWL_PORT);
 
     try {
-      const scanRes = await call(c, 'post', '/api/v1/public-scans', { url: site.url, maxPages: 15, maxDepth: 2 }).expect(201);
-      expect(scanRes.body.scan.status).toBe('COMPLETED');
-      const crawlMod = (scanRes.body.scan.modules as Array<{ module: string; findings: Array<{ code: string }>; data: Record<string, unknown> }>).find(
+      const posted = await call(c, 'post', '/api/v1/public-scans', { url: site.url, maxPages: 15, maxDepth: 2 }).expect(202);
+      const scan = await waitForPublicScan(c, posted.body.scan.id);
+      expect(scan.status).toBe('COMPLETED');
+      const crawlMod = (scan.modules as Array<{ module: string; findings: Array<{ code: string }>; data: Record<string, unknown> }>).find(
         (m) => m.module === 'website_crawl',
       );
       expect(crawlMod).toBeDefined();
@@ -209,7 +224,7 @@ describe('website crawling & public source inspection module', () => {
       expect(codes.has('PAYMENT_PAGE_THIRD_PARTY_SCRIPT_WITHOUT_SRI')).toBe(true);
 
       // Raw Stripe key value must be redacted from stored JSON!
-      expect(JSON.stringify(scanRes.body)).not.toContain('51HAbCdEfGhIjKlMnOpQrStUv');
+      expect(JSON.stringify({ scan })).not.toContain('51HAbCdEfGhIjKlMnOpQrStUv');
 
       // Safety checks: /logout was never requested, 401 /admin-panel was not brute-forced or retried
       expect(logoutHit).toBe(false);

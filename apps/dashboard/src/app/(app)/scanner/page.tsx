@@ -27,6 +27,7 @@ export default function WebsiteScannerPage() {
   const listQuery = useQuery({
     queryKey: ['public-scans', org.id],
     queryFn: () => api<Paginated<PublicScanItem>>('/public-scans', { query: { page: 1, pageSize: 20 } }),
+    refetchInterval: (query) => (query.state.data?.items.some((s) => s.status === 'RUNNING') ? 3000 : false),
   });
 
   React.useEffect(() => {
@@ -39,6 +40,9 @@ export default function WebsiteScannerPage() {
     queryKey: ['public-scan', org.id, selectedId],
     queryFn: () => api<{ scan: PublicScanItem }>(`/public-scans/${selectedId}`),
     enabled: Boolean(selectedId),
+    // A crawl can take over a minute; poll while it's still running instead of
+    // holding the original POST request open (see public-scan/routes.ts).
+    refetchInterval: (query) => (query.state.data?.scan.status === 'RUNNING' ? 3000 : false),
   });
 
   const runScan = useMutation({

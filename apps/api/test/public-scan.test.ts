@@ -11,6 +11,22 @@ import { call, enableMfa, newClient, register, signupWithOrg, startLabSite, targ
 const LAB_PORT = 8080;
 
 /**
+ * Scans now run fire-and-forget in the background (the POST responds with the
+ * RUNNING row immediately — see public-scan/routes.ts) so tests poll GET /:id
+ * for completion instead of expecting the finished report in the POST response.
+ */
+async function waitForPublicScan(c: Awaited<ReturnType<typeof signupWithOrg>>, id: string, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const res = await call(c, 'get', `/api/v1/public-scans/${id}`).expect(200);
+    const scan = res.body.scan;
+    if (scan.status === 'COMPLETED' || scan.status === 'FAILED') return scan;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for public scan ${id} to finish; last status was ${scan.status}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/**
  * Proves the public scanner's central property: a passive assessment runs
  * against any public URL with NO Target, NO DomainVerification and NO
  * AuthorizationRecord created — ownership verification is not on this path
@@ -31,8 +47,8 @@ describe('public scanner — no ownership verification required', () => {
       res.end(body);
     }, LAB_PORT);
     try {
-      const res = await call(c, 'post', '/api/v1/public-scans', { url: site.url }).expect(201);
-      const scan = res.body.scan;
+      const res = await call(c, 'post', '/api/v1/public-scans', { url: site.url }).expect(202);
+      const scan = await waitForPublicScan(c, res.body.scan.id);
       expect(scan.status).toBe('COMPLETED');
       expect(scan.host).toBe('127.0.0.1');
       expect(typeof scan.overallRiskScore).toBe('number');
@@ -68,8 +84,9 @@ describe('public scanner — no ownership verification required', () => {
       res.end('<html></html>');
     }, LAB_PORT);
     try {
-      const res = await call(c, 'post', '/api/v1/public-scans', { url: site.url }).expect(201);
-      const payload = JSON.stringify(res.body);
+      const posted = await call(c, 'post', '/api/v1/public-scans', { url: site.url }).expect(202);
+      const scan = await waitForPublicScan(c, posted.body.scan.id);
+      const payload = JSON.stringify({ scan });
       expect(payload).not.toContain('super-sensitive-token-value');
       expect(payload).toContain('"name":"secret_session"');
     } finally {
@@ -109,13 +126,15 @@ describe('public scanner — no ownership verification required', () => {
       res.end('<html></html>');
     }, LAB_PORT);
     try {
-      // Concurrency limiting is checked synchronously before each scan runs to completion;
-      // since this test's scans run sequentially and complete fast, we instead verify the
-      // rate limiter activates well within normal usage bounds.
+      // Scans now run fire-and-forget (POST returns ~immediately), so this loop can
+      // out-race scan completion and trip the per-org concurrency cap (422) before
+      // the rate limiter (429) — pass maxPages/maxDepth: 0 so each background scan
+      // finishes near-instantly against this trivial single-page lab site, keeping
+      // this test focused on the rate limiter specifically.
       process.env.PP_TEST_RATE_LIMITS = 'true';
       let limited = false;
       for (let i = 0; i < 12; i++) {
-        const res = await call(c, 'post', '/api/v1/public-scans', { url: site.url });
+        const res = await call(c, 'post', '/api/v1/public-scans', { url: site.url, maxPages: 1, maxDepth: 0 });
         if (res.status === 429) {
           limited = true;
           expect(res.body.error.code).toBe('RATE_LIMITED');
