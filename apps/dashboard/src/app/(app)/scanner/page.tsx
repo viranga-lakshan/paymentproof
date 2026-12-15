@@ -60,6 +60,7 @@ export default function WebsiteScannerPage() {
   const crawlModule = activeScan?.modules?.find((m) => m.module === 'website_crawl');
   const crawlReport = crawlModule?.data as unknown as WebsiteCrawlReport | undefined;
   const otherModules = activeScan?.modules?.filter((m) => m.module !== 'website_crawl') ?? [];
+  const findings = otherModules.flatMap((module) => module.findings.map((finding) => ({ ...finding, module: module.module })));
 
   return (
     <>
@@ -209,6 +210,36 @@ export default function WebsiteScannerPage() {
                     </TBody>
                   </Table>
                 )}
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Security findings &amp; evidence</CardTitle>
+                  <CardDescription>
+                    {findings.length} public-observation finding(s). Payment and object-access entries are indicators for owner review, not proof of an exploitable backend flaw.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {findings.length === 0 ? (
+                    <p className="text-sm text-muted">No findings were produced by the inspected public evidence.</p>
+                  ) : findings.map((finding, index) => (
+                    <div key={`${finding.module}-${finding.code}-${index}`} className="rounded-lg border border-border p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <SeverityBadge severity={finding.severity} />
+                        <span className="font-medium text-sm text-fg">{finding.title}</span>
+                        <span className="ml-auto text-xs text-muted">{finding.module} · {finding.code}</span>
+                      </div>
+                      <p className="mt-2 text-sm text-muted">{finding.description}</p>
+                      <p className="mt-2 text-sm"><span className="font-medium">Recommendation:</span> {finding.recommendation}</p>
+                      {finding.evidence && (
+                        <details className="mt-2">
+                          <summary className="cursor-pointer text-xs font-medium text-muted">View evidence</summary>
+                          <pre className="mt-2 overflow-x-auto rounded bg-surface-2 p-2 text-xs">{JSON.stringify(finding.evidence, null, 2)}</pre>
+                        </details>
+                      )}
+                    </div>
+                  ))}
+                </CardContent>
               </Card>
 
               {crawlReport && crawlReport.pages ? <CrawlReportViewer report={crawlReport} /> : null}
