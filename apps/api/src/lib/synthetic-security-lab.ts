@@ -103,7 +103,7 @@ export function runSyntheticSecurityLab(): ScanModule {
     limitation: 'Uses synthetic identities and order IDs; it does not test authorization on the submitted website API.',
   });
 
-  const catalog = { product-a: 2500 } as Record<string, number>;
+  const catalog = { 'product-a': 2500 } as Record<string, number>;
   const serverTotal = calculateOrderTotal([{ productId: 'product-a', quantity: 2 }], catalog);
   const paymentSafe = serverTotal === 5000 && serverTotal !== 1;
   checks.push({
