@@ -194,6 +194,18 @@ const JWT_IDENTITY_OR_AUTHZ_CLAIM_KEYS = new Set([
   'role', 'roles', 'scope', 'scopes', 'permissions', 'admin', 'is_admin', 'isadmin', 'superuser',
 ]);
 
+/** Format untrusted JWT NumericDate values without allowing malformed claims to crash a scan. */
+function formatJwtTimestamp(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 8.64e12) {
+    return 'invalid timestamp';
+  }
+  try {
+    return new Date(value * 1000).toISOString();
+  } catch {
+    return 'invalid timestamp';
+  }
+}
+
 /** Base64url-decode a JWT segment to its JSON payload, or null if it isn't valid JSON. */
 function decodeJwtSegment(segment: string): Record<string, unknown> | null {
   try {
@@ -764,9 +776,9 @@ function analyzeSourceContent(
         jwtHeader: { alg: typeof header?.alg === 'string' ? header.alg : 'unknown', typ: typeof header?.typ === 'string' ? header.typ : 'unknown' },
         claimKeys,
         safeClaims: safePayload,
-        expiry: exp ? new Date(exp * 1000).toISOString() : 'not present',
-        issuedAt: iat ? new Date(iat * 1000).toISOString() : 'not present',
-        notBefore: nbf ? new Date(nbf * 1000).toISOString() : 'not present',
+        expiry: exp === undefined ? 'not present' : formatJwtTimestamp(exp),
+        issuedAt: iat === undefined ? 'not present' : formatJwtTimestamp(iat),
+        notBefore: nbf === undefined ? 'not present' : formatJwtTimestamp(nbf),
         signaturePresent: raw.split('.').length === 3 && raw.split('.')[2].length > 0,
         note: 'Bearer token value intentionally redacted; signature and server-side validity were not tested.',
       };
