@@ -33,11 +33,11 @@ export async function activeIndicatorsModule(baseUrl: URL, homepageHtml: string,
     const body = result.snippet.trim();
     // Require file-specific signatures to avoid treating SPA fallback pages as leaked files.
     const looksSensitive =
-      (path === '/.env' && /(?:^|\\n)(?:APP_KEY|DB_PASSWORD|DATABASE_URL|AWS_SECRET_ACCESS_KEY|SECRET_KEY)=/i.test(body)) ||
-      (path.startsWith('/.git/') && /(?:\\[core\\]|ref: refs\\/|[0-9a-f]{40})/i.test(body)) ||
-      (path.includes('credentials') && /(?:aws_access_key_id|aws_secret_access_key)\\s*=/i.test(body)) ||
-      (path.endsWith('.bak') && /(?:<\\?php|DB_PASSWORD|database|password)/i.test(body)) ||
-      (path === '/phpinfo.php' && /PHP Version|phpinfo\\(\\)/i.test(body)) ||
+      (path === '/.env' && /(?:^|\n)(?:APP_KEY|DB_PASSWORD|DATABASE_URL|AWS_SECRET_ACCESS_KEY|SECRET_KEY)=/i.test(body)) ||
+      (path.startsWith('/.git/') && /(?:\[core\]|ref: refs\/|[0-9a-f]{40})/i.test(body)) ||
+      (path.includes('credentials') && /(?:aws_access_key_id|aws_secret_access_key)\s*=/i.test(body)) ||
+      (path.endsWith('.bak') && /(?:<\?php|DB_PASSWORD|database|password)/i.test(body)) ||
+      (path === '/phpinfo.php' && /PHP Version|phpinfo\(\)/i.test(body)) ||
       (path === '/debug' && /(?:debug toolbar|environment:|stack trace)/i.test(body));
     if (looksSensitive) exposed.push(path);
   }
@@ -53,8 +53,8 @@ export async function activeIndicatorsModule(baseUrl: URL, homepageHtml: string,
     });
   }
 
-  const hasPostForm = /<form\\b(?=[^>]*\\bmethod\\s*=\\s*["']?post)[^>]*>/i.test(homepageHtml);
-  const hasCsrfToken = /name\\s*=\\s*["'](?:csrf|_csrf|authenticity_token|csrf_token|xsrf-token)["']/i.test(homepageHtml);
+  const hasPostForm = /<form\b(?=[^>]*\bmethod\s*=\s*["']?post)[^>]*>/i.test(homepageHtml);
+  const hasCsrfToken = /name\s*=\s*["'](?:csrf|_csrf|authenticity_token|csrf_token|xsrf-token)["']/i.test(homepageHtml);
   if (hasPostForm && !hasCsrfToken) {
     findings.push({
       code: 'POSSIBLE_MISSING_CSRF_TOKEN',
@@ -66,7 +66,7 @@ export async function activeIndicatorsModule(baseUrl: URL, homepageHtml: string,
     });
   }
 
-  const verboseErrorMarkers = [/stack trace/i, /at\\s+[\\w.$]+\\s*\\(.*:\\d+:\\d+\\)/, /Warning:\\s*\\w+\\(\\)/i, /Fatal error:/i, /System\\.Exception/, /Traceback \\(most recent call last\\)/];
+  const verboseErrorMarkers = [/stack trace/i, /at\s+[\w.$]+\s*\(.*:\d+:\d+\)/, /Warning:\s*\w+\(\)/i, /Fatal error:/i, /System\.Exception/, /Traceback \(most recent call last\)/];
   if (verboseErrorMarkers.some((re) => re.test(homepageHtml))) {
     findings.push({
       code: 'VERBOSE_ERROR_DISCLOSURE',
@@ -81,7 +81,7 @@ export async function activeIndicatorsModule(baseUrl: URL, homepageHtml: string,
   for (const path of DIRECTORY_PATHS) {
     pathsProbed.push(path);
     const result = await probe(baseUrl, path, policy);
-    if (result?.status === 200 && /(?:^|<title>)\\s*index of\\s*\\//i.test(result.snippet)) {
+    if (result?.status === 200 && /(?:^|<title>)\s*index of\s*\//i.test(result.snippet)) {
       findings.push({
         code: 'DIRECTORY_LISTING_ENABLED',
         title: 'Directory listing appears enabled',
