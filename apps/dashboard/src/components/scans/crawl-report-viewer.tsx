@@ -173,6 +173,76 @@ export function CrawlReportViewer({ report }: { report: WebsiteCrawlReport }) {
         )}
       </Card>
 
+      {/* Dedicated JWT review area: exposes safe inspection metadata, never a usable bearer token. */}
+      {(() => {
+        const jwtFindings = report.pages.flatMap((page) =>
+          page.findings
+            .filter((finding) => finding.code.includes('JWT'))
+            .map((finding) => ({ page, finding })),
+        );
+        return (
+          <Card id="jwt-review">
+            <CardHeader>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle>JWT Review ({jwtFindings.length})</CardTitle>
+                  <Badge tone={jwtFindings.length > 0 ? 'warn' : 'ok'}>
+                    {jwtFindings.length > 0 ? 'Review required' : 'No JWTs observed'}
+                  </Badge>
+                </div>
+                <CardDescription>
+                  Central place to review JWT-shaped values discovered in public resources, with source locations and decoded metadata.
+                  Complete bearer values are intentionally not displayed or stored in scan evidence.
+                </CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {jwtFindings.length === 0 ? (
+                <p className="text-sm text-muted">No JWT-shaped values were found in the inspected public resources.</p>
+              ) : jwtFindings.map(({ page, finding }, index) => {
+                const evidence = finding.evidence ?? {};
+                const location = evidence.location as { line?: number; column?: number; characterOffset?: number } | undefined;
+                const header = evidence.jwtHeader as { alg?: string; typ?: string } | undefined;
+                const claimKeys = Array.isArray(evidence.claimKeys) ? evidence.claimKeys : [];
+                const sourceUrl = typeof evidence.resourceUrl === 'string' ? evidence.resourceUrl : page.finalUrl;
+                return (
+                  <div key={`${finding.code}-${String(evidence.tokenFingerprint ?? index)}`} className="rounded-lg border border-border p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <SeverityBadge severity={finding.severity} />
+                        <p className="font-medium text-sm text-fg">{finding.title}</p>
+                      </div>
+                      <Badge tone="neutral">{String(evidence.resourceKind ?? 'resource')}</Badge>
+                    </div>
+                    <p className="mt-2 break-all font-mono text-xs text-fg">{String(evidence.tokenPreview ?? 'Token preview unavailable')}</p>
+                    <div className="mt-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                      <div><p className="text-muted">Source location</p><p className="mt-0.5 break-all font-mono text-fg">Line {location?.line ?? '—'}, column {location?.column ?? '—'}</p></div>
+                      <div><p className="text-muted">JWT algorithm / type</p><p className="mt-0.5 font-mono text-fg">{header?.alg ?? 'unknown'} / {header?.typ ?? 'unknown'}</p></div>
+                      <div><p className="text-muted">Expiry</p><p className="mt-0.5 font-mono text-fg">{String(evidence.expiry ?? 'not available')}</p></div>
+                      <div className="sm:col-span-2 lg:col-span-3"><p className="text-muted">SHA-256 fingerprint</p><p className="mt-0.5 break-all font-mono text-fg">{String(evidence.tokenFingerprint ?? 'not available')}</p></div>
+                      <div className="sm:col-span-2 lg:col-span-3"><p className="text-muted">Claim names</p><p className="mt-0.5 break-all font-mono text-fg">{claimKeys.length ? claimKeys.join(', ') : 'No decoded claims'}</p></div>
+                    </div>
+                    {evidence.safeClaims && (
+                      <details className="mt-3">
+                        <summary className="cursor-pointer text-xs font-medium text-muted">View redacted safe claims</summary>
+                        <pre className="mt-2 overflow-x-auto rounded bg-surface-2 p-2 text-[11px] text-muted">{JSON.stringify(evidence.safeClaims, null, 2)}</pre>
+                      </details>
+                    )}
+                    <p className="mt-2 text-xs text-muted">{finding.description}</p>
+                    <a href={sourceUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex break-all text-xs font-medium text-accent underline underline-offset-2">
+                      Open source resource
+                    </a>
+                  </div>
+                );
+              })}
+              <Alert tone="info" title="Credential safety">
+                Use this evidence to coordinate an authorized review with the site owner. Token validity is not established by its appearance or decoded claims; do not replay or share bearer credentials.
+              </Alert>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
       {/* Frontend Source Assets Table */}
       <Card>
         <CardHeader>
