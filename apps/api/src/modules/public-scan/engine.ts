@@ -3,6 +3,8 @@ import { publicScanPolicy } from '../../lib/network';
 import { availabilityModule, cookiesModule, dnsModule, headersModule, scoreOf, scriptsModule, tlsModule, type ScanModule } from '../../lib/scan-modules';
 import { websiteCrawlModule } from '../../lib/website-crawler';
 import { publicRiskIndicatorsModule } from '../../lib/public-risk-indicators';
+import { activeIndicatorsModule } from '../../lib/active-indicators';
+import { checkoutDiscoveryModule, providerDetectionModule } from '../../lib/checkout-discovery';
 
 /**
  * Passive public-website scanner (Mode A from the product spec).
@@ -76,6 +78,9 @@ export async function runPublicScan(
     await dnsModule(finalUrl.hostname),
     scriptsModule(html, finalUrl),
     publicRiskIndicatorsModule(html, finalUrl),
+    checkoutDiscoveryModule(html, finalUrl),
+    await providerDetectionModule(html, finalUrl),
+    await activeIndicatorsModule(finalUrl, html, crawlPolicy),
     crawlModule,
   ];
 
