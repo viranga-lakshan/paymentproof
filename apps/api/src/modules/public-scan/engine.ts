@@ -5,6 +5,7 @@ import { websiteCrawlModule } from '../../lib/website-crawler';
 import { publicRiskIndicatorsModule } from '../../lib/public-risk-indicators';
 import { activeIndicatorsModule } from '../../lib/active-indicators';
 import { partCReviewModule } from '../../lib/part-c-review';
+import { apiSecurityIntelligenceModule } from '../../lib/api-security-intelligence';
 import { checkoutDiscoveryModule, providerDetectionModule } from '../../lib/checkout-discovery';
 
 /**
@@ -84,6 +85,7 @@ export async function runPublicScan(
     await providerDetectionModule(html, finalUrl),
     await activeIndicatorsModule(finalUrl, html, crawlPolicy),
     crawlModule,
+    apiSecurityIntelligenceModule(crawlModule.data as unknown as import('../../lib/website-crawler').WebsiteCrawlReport),
   ];
 
   return { requestedUrl: targetUrl, finalUrl: res.url, host: finalUrl.hostname, modules, overallRiskScore: scoreOf(modules) };
