@@ -77,7 +77,7 @@ export async function runPublicScan(
     cookiesModule(redacted, finalUrl.protocol === 'https:'),
     await dnsModule(finalUrl.hostname),
     scriptsModule(html, finalUrl),
-    publicRiskIndicatorsModule(html, finalUrl),
+    publicRiskIndicatorsModule(html, finalUrl, res.headers as Record<string, string | string[] | undefined>),
     checkoutDiscoveryModule(html, finalUrl),
     await providerDetectionModule(html, finalUrl),
     await activeIndicatorsModule(finalUrl, html, crawlPolicy),
