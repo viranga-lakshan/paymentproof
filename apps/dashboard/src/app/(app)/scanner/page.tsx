@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Globe, Search } from 'lucide-react';
+import { Download, FileSpreadsheet, Globe, Search } from 'lucide-react';
 import * as React from 'react';
 import { CrawlReportViewer, SeverityBadge } from '@/components/scans/crawl-report-viewer';
 import { Badge } from '@/components/ui/badge';
@@ -14,6 +14,24 @@ import { useSession } from '@/hooks/session';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import type { Paginated, PublicScanItem, WebsiteCrawlReport } from '@/types/api';
+
+
+function downloadReportFile(filename: string, content: string, contentType: string) {
+  const blob = new Blob([content], { type: contentType });
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
+function csvCell(value: unknown): string {
+  const text = typeof value === 'string' ? value : JSON.stringify(value ?? '');
+  return `"${text.replace(/"/g, '""')}"`;
+}
 
 export default function WebsiteScannerPage() {
   const { org, can, timeZone } = useSession();
@@ -214,10 +232,68 @@ export default function WebsiteScannerPage() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>Security findings &amp; evidence</CardTitle>
-                  <CardDescription>
-                    {findings.length} public-observation finding(s). Payment and object-access entries are indicators for owner review, not proof of an exploitable backend flaw.
-                  </CardDescription>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <CardTitle>Security findings &amp; evidence</CardTitle>
+                      <CardDescription>
+                        {findings.length} public-observation finding(s). Payment and object-access entries are indicators for owner review, not proof of an exploitable backend flaw.
+                      </CardDescription>
+                    </div>
+                    {activeScan.status === 'COMPLETED' && (
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => downloadReportFile(
+                            `paymentproof-${activeScan.host}-${activeScan.id}.json`,
+                            JSON.stringify({
+                              product: 'PaymentProof',
+                              reportType: 'Public Security Assessment',
+                              generatedAt: new Date().toISOString(),
+                              scan: {
+                                id: activeScan.id,
+                                url: activeScan.url,
+                                host: activeScan.host,
+                                status: activeScan.status,
+                                overallRiskScore: activeScan.overallRiskScore,
+                                startedAt: activeScan.startedAt,
+                                completedAt: activeScan.completedAt,
+                              },
+                              scope: 'Public, read-only observations. No authentication, form submission, endpoint mutation, token replay, or backend exploit verification.',
+                              modules: activeScan.modules ?? [],
+                            }, null, 2),
+                            'application/json;charset=utf-8',
+                          )}
+                        >
+                          <Download /> Export JSON
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            const rows = [
+                              ['Module', 'Code', 'Title', 'Severity', 'Confidence', 'Description', 'Recommendation', 'Evidence'],
+                              ...findings.map((item) => [
+                                item.module, item.code, item.title, item.severity,
+                                item.confidence ?? '', item.description, item.recommendation,
+                                JSON.stringify(item.evidence ?? {}),
+                              ]),
+                            ];
+                            const csv = rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+                            downloadReportFile(
+                              `paymentproof-${activeScan.host}-${activeScan.id}.csv`,
+                              csv,
+                              'text/csv;charset=utf-8',
+                            );
+                          }}
+                        >
+                          <FileSpreadsheet /> Export CSV
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {findings.length === 0 ? (
