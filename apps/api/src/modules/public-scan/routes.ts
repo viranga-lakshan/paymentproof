@@ -109,6 +109,7 @@ async function runScanInBackground(req: Parameters<typeof audit>[0], scanId: str
     await audit(req, { action: 'publicscan.completed', entityType: 'PublicScan', entityId: updated.id, metadata: { overallRiskScore: report.overallRiskScore, findingCount: report.modules.flatMap((m) => m.findings).length } });
   } catch (e) {
     const message = e instanceof PublicScanError ? e.message : 'The scan could not be completed';
+    logger.error({ err: e, scanId, targetUrl }, 'public scan execution failed');
     await prisma.publicScan.update({ where: { id: scanId }, data: { status: 'FAILED', error: message, completedAt: new Date() } });
     await audit(req, { action: 'publicscan.failed', entityType: 'PublicScan', entityId: scanId, metadata: { reason: message } });
   }

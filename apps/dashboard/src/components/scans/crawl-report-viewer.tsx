@@ -370,8 +370,8 @@ export function CrawlReportViewer({ report }: { report: WebsiteCrawlReport }) {
                   <p className="text-xs text-muted">None on this page.</p>
                 ) : (
                   <ul className="space-y-1 font-mono text-xs text-fg">
-                    {[...selectedPage.resources.javascript, ...selectedPage.resources.jsonConfigs].map((u) => (
-                      <li key={u} className="break-all">
+                    {[...selectedPage.resources.javascript, ...selectedPage.resources.jsonConfigs].map((u, i) => (
+                      <li key={`${u}-${i}`} className="break-all">
                         {u}
                       </li>
                     ))}
@@ -384,8 +384,8 @@ export function CrawlReportViewer({ report }: { report: WebsiteCrawlReport }) {
                 </p>
                 {selectedPage.clientValidationIndicators.length > 0 && (
                   <ul className="mb-2 list-disc space-y-0.5 pl-4 text-xs text-muted">
-                    {selectedPage.clientValidationIndicators.map((ind) => (
-                      <li key={ind}>{ind}</li>
+                    {selectedPage.clientValidationIndicators.map((ind, i) => (
+                      <li key={`${ind}-${i}`}>{ind}</li>
                     ))}
                   </ul>
                 )}

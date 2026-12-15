@@ -1,4 +1,4 @@
-import { NetworkPolicyError, safeFetch, type NetworkPolicy } from '@paymentproof/security-utils';
+import { safeFetch, type NetworkPolicy } from '@paymentproof/security-utils';
 import type { ScanFinding, ScanModule } from './scan-modules';
 
 /**
@@ -15,8 +15,9 @@ async function probe(baseUrl: URL, path: string, policy: NetworkPolicy): Promise
   try {
     const res = await safeFetch(new URL(path, baseUrl).toString(), policy, { timeoutMs: 6000, maxBytes: 8192, maxRedirects: 2, headers: { accept: 'text/plain,text/html,application/json,*/*' } });
     return { path, status: res.status, contentType: String(res.headers['content-type'] ?? ''), snippet: res.body.toString('utf8').slice(0, 2000) };
-  } catch (e) {
-    if (e instanceof NetworkPolicyError) throw e;
+  } catch {
+    // Any probe failure (timeout, redirect loop, blocked address, etc.) just means this
+    // one optional path is inconclusive — it must never abort the whole scan.
     return null;
   }
 }
