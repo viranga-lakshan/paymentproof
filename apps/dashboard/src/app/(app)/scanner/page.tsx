@@ -81,12 +81,18 @@ export default function WebsiteScannerPage() {
   const findings = otherModules.flatMap((module) => module.findings.map((finding) => ({ ...finding, module: module.module })));
   const shadowLab = activeScan?.modules?.find((module) => module.module === 'shadow_security_lab');
   const shadowScenarios = (shadowLab?.data as { scenarios?: Array<{ id: string; category: string; title: string; status: string; targetEvidence: string[]; simulatedCheck: string; result: string; limitation: string }> } | undefined)?.scenarios ?? [];
+  const syntheticLab = activeScan?.modules?.find((module) => module.module === 'synthetic_security_lab');
+  const syntheticData = syntheticLab?.data as {
+    totals?: { executed: number; passed: number; failed: number };
+    checks?: Array<{ id: string; category: string; title: string; status: string; assertions: string[]; evidence: string[]; limitation: string }>;
+  } | undefined;
+  const syntheticChecks = syntheticData?.checks ?? [];
 
   return (
     <>
       <PageHeader
         title="Website Security Scanner"
-        description="Run Part A public inspection and Part B non-destructive security indicators from one public URL, without target registration or assessment approval forms."
+        description="Run Public website inspection plus executable synthetic security regression checks from one URL. Lab results are separate from verified target-backend findings."
       />
 
       {can('publicscan.create') && (
@@ -95,7 +101,7 @@ export default function WebsiteScannerPage() {
             <div>
               <CardTitle>Start website security scan</CardTitle>
               <CardDescription>
-                Part A and safe Part B checks run automatically. Payment/order risks are assessed from public evidence; no forms are submitted and no transactions or orders are changed.
+                Public inspection and isolated synthetic security regression tests run automatically. Synthetic PASS/FAIL results apply only to PaymentProof lab fixtures, not the submitted website backend.
               </CardDescription>
             </div>
           </CardHeader>
@@ -231,6 +237,50 @@ export default function WebsiteScannerPage() {
                   </Table>
                 )}
               </Card>
+
+              {syntheticChecks.length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <CardTitle>Executed Synthetic Security Tests</CardTitle>
+                        <CardDescription>
+                          These tests actually execute against isolated in-process fixtures. They do not execute against the submitted website or its database.
+                        </CardDescription>
+                      </div>
+                      <Badge tone={syntheticData?.totals?.failed === 0 ? 'ok' : 'danger'}>
+                        {syntheticData?.totals?.passed ?? 0}/{syntheticData?.totals?.executed ?? syntheticChecks.length} passed
+                      </Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      <Badge tone="ok">Executed locally</Badge>
+                      <Badge tone="neutral">No target payloads sent</Badge>
+                      <Badge tone="neutral">No remote database access</Badge>
+                    </div>
+                    {syntheticChecks.map((check) => (
+                      <div key={check.id} className="rounded-lg border border-border p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-medium text-fg">{check.title}</p>
+                            <p className="text-xs text-muted">{check.id} · {check.category.replaceAll('_', ' ')}</p>
+                          </div>
+                          <Badge tone={check.status === 'PASS' ? 'ok' : 'danger'}>{check.status}</Badge>
+                        </div>
+                        <ul className="mt-2 list-disc pl-5 text-xs text-muted">
+                          {check.assertions.map((assertion) => <li key={assertion}>{assertion}</li>)}
+                        </ul>
+                        <details className="mt-2">
+                          <summary className="cursor-pointer text-xs font-medium text-muted">View execution evidence</summary>
+                          <pre className="mt-2 overflow-x-auto rounded bg-surface-2 p-2 text-xs">{check.evidence.join('\\n')}</pre>
+                        </details>
+                        <p className="mt-2 text-xs text-muted">Scope: {check.limitation}</p>
+                      </div>
+                    ))}
+                  </CardContent>
+                </Card>
+              )}
 
               {shadowScenarios.length > 0 && (
                 <Card>
