@@ -9,6 +9,7 @@ import { apiSecurityIntelligenceModule } from '../../lib/api-security-intelligen
 import { checkoutDiscoveryModule, providerDetectionModule } from '../../lib/checkout-discovery';
 import { ecommerceSecurityIntelligenceModule } from '../../lib/ecommerce-security-intelligence';
 import { shadowSecurityLabModule } from '../../lib/shadow-security-lab';
+import { runSyntheticSecurityLab } from '../../lib/synthetic-security-lab';
 
 /**
  * Passive public-website scanner (Mode A from the product spec).
@@ -90,6 +91,7 @@ export async function runPublicScan(
     apiSecurityIntelligenceModule(crawlModule.data as unknown as import('../../lib/website-crawler').WebsiteCrawlReport),
     ecommerceSecurityIntelligenceModule(crawlModule.data as unknown as import('../../lib/website-crawler').WebsiteCrawlReport),
     shadowSecurityLabModule(crawlModule.data as unknown as import('../../lib/website-crawler').WebsiteCrawlReport),
+    runSyntheticSecurityLab(),
   ];
 
   return { requestedUrl: targetUrl, finalUrl: res.url, host: finalUrl.hostname, modules, overallRiskScore: scoreOf(modules) };
