@@ -8,6 +8,7 @@ import {
   type NetworkPolicy,
   type SafeResponse,
 } from '@paymentproof/security-utils';
+import { createHash } from 'node:crypto';
 import type { ScanFinding, ScanModule, Severity } from './scan-modules';
 
 /**
@@ -730,46 +731,64 @@ function analyzeSourceContent(
     }
   }
 
-  // 1b. JWT-shaped tokens: severity depends on decoded claims, not just shape (see JWT_SHAPE_RE comment above).
+  // 1b. JWTs in public resources: record exact source location and safe metadata,
+  // but never persist the bearer value because a live token may grant account access.
   {
-    const match = JWT_SHAPE_RE.exec(content);
-    JWT_SHAPE_RE.lastIndex = 0;
-    if (match) {
+    const matches = [...content.matchAll(new RegExp(JWT_SHAPE_RE.source, 'g'))].slice(0, 20);
+    for (const match of matches) {
       const raw = match[0];
-      const preview = raw.length > 10 ? `${raw.slice(0, 6)}…[REDACTED len=${raw.length}]` : '[REDACTED]';
-      const payloadSegment = raw.split('.')[1];
+      const offset = match.index ?? 0;
+      const before = content.slice(0, offset);
+      const line = before.split('\n').length;
+      const column = offset - before.lastIndexOf('\n');
+      const [headerSegment, payloadSegment] = raw.split('.');
+      const header = headerSegment ? decodeJwtSegment(headerSegment) : null;
       const payload = payloadSegment ? decodeJwtSegment(payloadSegment) : null;
+      const claimKeys = payload ? Object.keys(payload) : [];
+      const { sensitive, reason } = payload ? assessJwtPayloadSensitivity(payload) : { sensitive: true, reason: 'payload could not be decoded' };
+      const exp = typeof payload?.exp === 'number' ? payload.exp : undefined;
+      const iat = typeof payload?.iat === 'number' ? payload.iat : undefined;
+      const nbf = typeof payload?.nbf === 'number' ? payload.nbf : undefined;
+      const safePayload = payload ? Object.fromEntries(
+        Object.entries(payload).filter(([key, value]) =>
+          ['iss', 'aud', 'sub', 'exp', 'iat', 'nbf', 'jti'].includes(key) &&
+          (typeof value === 'string' || typeof value === 'number' || Array.isArray(value)),
+        ).map(([key, value]) => [key, key === 'sub' || key === 'jti' ? '[REDACTED]' : value]),
+      ) : {};
+      const evidence = {
+        resourceUrl: artifactUrl,
+        resourceKind: kind,
+        location: { line, column, characterOffset: offset },
+        tokenFingerprint: createHash('sha256').update(raw).digest('hex').slice(0, 20),
+        tokenPreview: `${raw.slice(0, 6)}…[TOKEN REDACTED; ${raw.length} chars]`,
+        jwtHeader: { alg: typeof header?.alg === 'string' ? header.alg : 'unknown', typ: typeof header?.typ === 'string' ? header.typ : 'unknown' },
+        claimKeys,
+        safeClaims: safePayload,
+        expiry: exp ? new Date(exp * 1000).toISOString() : 'not present',
+        issuedAt: iat ? new Date(iat * 1000).toISOString() : 'not present',
+        notBefore: nbf ? new Date(nbf * 1000).toISOString() : 'not present',
+        signaturePresent: raw.split('.').length === 3 && raw.split('.')[2].length > 0,
+        note: 'Bearer token value intentionally redacted; signature and server-side validity were not tested.',
+      };
 
-      if (payload === null) {
+      if (!payload || sensitive) {
         pushOnce({
           code: 'EXPOSED_HARDCODED_BEARER_JWT',
-          title: 'Hardcoded JWT-shaped token in public asset (payload undecodable)',
+          title: 'Potentially sensitive JWT exposed in public resource',
           severity: 'HIGH',
-          description: `A JWT-shaped string was observed inside publicly served ${kind} at ${artifactUrl}, but its payload could not be decoded to verify what it contains.`,
-          recommendation: 'Rotate/revoke the token if it carries authorization, and move any secret keys exclusively to server-side environment variables.',
-          evidence: { resourceUrl: artifactUrl, resourceKind: kind, redactedPreview: redactString(preview) },
+          description: `A JWT-shaped bearer token was found in publicly served ${kind} at ${artifactUrl} (line ${line}, column ${column}). ${reason}. If it is a valid access token, an unauthorized party obtaining it may be able to act with the token holder's privileges until expiry or revocation; this scanner did not replay or validate it.`,
+          recommendation: 'Revoke/rotate the token if it is a credential, remove it from public assets and source history where appropriate, and use short-lived scoped tokens. Never embed privileged access tokens in frontend code.',
+          evidence,
         });
       } else {
-        const { sensitive, reason } = assessJwtPayloadSensitivity(payload);
-        if (sensitive) {
-          pushOnce({
-            code: 'EXPOSED_HARDCODED_BEARER_JWT',
-            title: 'Hardcoded JWT bearer token with identity/authorization claim in public asset',
-            severity: 'HIGH',
-            description: `A JWT observed inside publicly served ${kind} at ${artifactUrl} decodes to a payload with ${reason}, which may allow impersonation or privilege misuse if replayed.`,
-            recommendation: 'Rotate/revoke the credential immediately and move all secret keys exclusively to server-side environment variables. Only publishable/public, claim-minimal tokens belong in frontend bundles.',
-            evidence: { resourceUrl: artifactUrl, resourceKind: kind, redactedPreview: redactString(preview), claimKeys: Object.keys(payload) },
-          });
-        } else {
-          pushOnce({
-            code: 'PUBLIC_JWT_NO_SENSITIVE_CLAIMS',
-            title: 'Public JWT-shaped token observed (no sensitive claims detected)',
-            severity: 'LOW',
-            description: `A JWT observed inside publicly served ${kind} at ${artifactUrl} decodes to a payload with ${reason} (claims: ${Object.keys(payload).join(', ') || 'none'}). JWTs are designed to travel to the browser; this is expected unless it also carries identity or elevated-scope claims.`,
-            recommendation: 'No action required if this token intentionally carries no identity/authorization data and the signing key remains server-side only. Periodically re-verify as claims evolve.',
-            evidence: { resourceUrl: artifactUrl, resourceKind: kind, redactedPreview: redactString(preview), claimKeys: Object.keys(payload) },
-          });
-        }
+        pushOnce({
+          code: 'PUBLIC_JWT_NO_SENSITIVE_CLAIMS',
+          title: 'JWT-shaped token observed in public resource',
+          severity: 'LOW',
+          description: `A JWT-shaped value was observed in publicly served ${kind} at ${artifactUrl} (line ${line}, column ${column}) with no recognized identity/authorization claims (${reason}). JWT format alone does not establish that the token is sensitive or usable.`,
+          recommendation: 'Confirm the token is intended to be public and contains no privileged scope. Keep signing keys server-side and avoid placing session/access tokens in public bundles.',
+          evidence,
+        });
       }
     }
   }
