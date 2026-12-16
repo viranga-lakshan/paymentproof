@@ -55,7 +55,7 @@ function hostOf(value: string) {
   return host;
 }
 function safeScope(scope: string[], host: string) {
-  const normalized = [...new Set(scope.map((s) => s.toLowerCase().replace(/^\\*\\./, '')))];
+  const normalized = [...new Set(scope.map((s) => s.toLowerCase().replace(/^\*\./, '')))];
   if (normalized.some((s) => s !== host && !s.endsWith('.' + host))) {
     throw unprocessable('SCOPE_MISMATCH', 'Scope must be the submitted website host or a related subdomain');
   }
