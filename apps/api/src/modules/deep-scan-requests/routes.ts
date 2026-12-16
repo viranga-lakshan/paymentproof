@@ -348,7 +348,8 @@ deepScanRequestsRouter.post('/:id/database-metadata-config', requireAuth(), requ
   }
   const parsedUrl = new URL(input.connectionString);
   const allowedHosts = config().DB_METADATA_ALLOWED_HOSTS;
-  if (!allowedHosts.includes(parsedUrl.hostname.toLowerCase())) throw unprocessable('DATABASE_HOST_NOT_ALLOWED', 'Database host is not in the operator allowlist');
+  const databaseHostPort = parsedUrl.hostname.toLowerCase() + ':' + (parsedUrl.port || '5432');
+  if (!allowedHosts.includes(databaseHostPort)) throw unprocessable('DATABASE_HOST_NOT_ALLOWED', 'Database host and port are not in the operator allowlist');
   if (!['require', 'verify-ca', 'verify-full'].includes(parsedUrl.searchParams.get('sslmode') ?? '')) {
     throw unprocessable('DATABASE_TLS_REQUIRED', 'Connection string must include sslmode=require or stronger');
   }
@@ -358,7 +359,7 @@ deepScanRequestsRouter.post('/:id/database-metadata-config', requireAuth(), requ
   const integration = existing
     ? await prisma.integration.update({ where: { id: existing.id }, data: { configEnc, name: 'Read-only database metadata connector' } })
     : await prisma.integration.create({ data: { organizationId: org.id, type: 'DATABASE_METADATA_READONLY', name: 'Read-only database metadata connector', configEnc } });
-  await audit(req, { action: 'deepscan.database_metadata.configured', entityType: 'Integration', entityId: integration.id, organizationId: org.id, metadata: { host: parsedUrl.hostname, encryptedAtRest: true, tlsRequired: true } });
+  await audit(req, { action: 'deepscan.database_metadata.configured', entityType: 'Integration', entityId: integration.id, organizationId: org.id, metadata: { host: databaseHostPort, encryptedAtRest: true, tlsRequired: true } });
   res.status(204).end();
 });
 
