@@ -152,6 +152,25 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
   res.status(200).send(report.bytes);
 });
 
+deepScanRequestsRouter.get('/runs/:runId/callbacks', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const rows = await prisma.$queryRawUnsafe<Array<{ results: unknown }>>(
+    'SELECT "results" FROM "DeepScanRun" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
+    req.params.runId, org.id,
+  );
+  const run = rows[0];
+  if (!run) throw notFound('Assessment run');
+  const result = run.results && typeof run.results === 'object' ? run.results as Record<string, unknown> : {};
+  const ids = Array.isArray(result.callbackIds) ? result.callbackIds.filter((id): id is string => typeof id === 'string') : [];
+  if (!ids.length) return res.json({ items: [] });
+  const items = await prisma.ssrfCallbackToken.findMany({
+    where: { id: { in: ids }, organizationId: org.id },
+    select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true, expiresAt: true, lastMethod: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  res.json({ items });
+});
+
 deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
   const owned = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
