@@ -27,7 +27,7 @@ PaymentProof is a website security assessment platform for software development 
 
 The public Website Scanner is available from the dashboard and runs independently of target registration, domain verification, and target approval. Deep payment assessments remain a separate controlled workflow; unfinished modules are labelled by phase.
 
-Recent security-engine improvements on this branch include stricter HSTS/CSP posture checks, correct DMARC lookup at `_dmarc.<domain>`, SPF duplicate/permissive-policy indicators, heuristic same-asset XSS source/sink correlation, and atomic mock payment settlement with database-backed event and transaction uniqueness. The branch also includes a leased PostgreSQL deep-scan queue and a dashboard for approved SQL assessments and stored results. These are code changes only; no tests, builds, or live target scans have been run for this update.
+Recent security-engine improvements on this branch include stricter HSTS/CSP posture checks, correct DMARC lookup at `_dmarc.<domain>`, SPF duplicate/permissive-policy indicators, heuristic same-asset XSS source/sink correlation, and atomic mock payment settlement with database-backed event and transaction uniqueness. The branch also includes a leased PostgreSQL deep-scan queue and a dashboard for approved SQL assessments and stored results. A separately requested and approved reflected-input module uses only an inert custom HTML element to identify raw HTML reflection; it does not execute JavaScript or confirm exploitability. These are code changes only; no tests, builds, or live target scans have been run for this update.
 
 ## Quick start (no Docker)
 
