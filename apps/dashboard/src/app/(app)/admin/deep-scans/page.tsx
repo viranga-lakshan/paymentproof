@@ -17,8 +17,8 @@ type ReviewItem = {
   documentsReceived: boolean; status: string; reviewNotes: string | null; createdAt: string;
 };
 const MODULE_LABELS: Record<string,string> = {
-  SQL_INJECTION_SAFE: 'SQL injection checks', API_SECURITY: 'API security', AUTHENTICATION: 'Authentication',
-  CONFIGURATION: 'Backend configuration', TLS_HEADERS: 'TLS and headers', WEBSITE_CRAWL: 'Website crawl (planned)',
+  SQL_INJECTION_SAFE: 'SQL injection checks', API_SECURITY: 'API security (planned)', AUTHENTICATION: 'Authentication (planned)',
+  CONFIGURATION: 'Backend configuration (planned)', TLS_HEADERS: 'TLS and headers (planned)', WEBSITE_CRAWL: 'Website crawl (planned)',
 };
 
 export default function DeepScanAdminPage() {
@@ -68,6 +68,7 @@ export default function DeepScanAdminPage() {
                   <Field id={item.id+'-scope'} label="Approved scope"><Input value={scope[item.id] ?? item.websiteHost} onChange={(e)=>setScope((s)=>({...s,[item.id]:e.target.value}))}/></Field>
                   <Field id={item.id+'-notes'} label="Manual review notes"><Textarea rows={2} value={notes[item.id] ?? ''} onChange={(e)=>setNotes((s)=>({...s,[item.id]:e.target.value}))}/></Field>
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={received[item.id] ?? false} onChange={(e)=>setReceived((s)=>({...s,[item.id]:e.target.checked}))}/> Documents received and manually reviewed</label>
+                  {!item.requestedModules.includes('SQL_INJECTION_SAFE') && <p className="text-xs text-warn">This request contains no currently runnable module. Reject or ask the company to resubmit when the relevant engine is available.</p>}
                   <div className="flex flex-wrap justify-end gap-2">
                     <Button variant="secondary" onClick={()=>reject.mutate(item)} loading={reject.isPending}>Reject</Button>
                     <Button onClick={()=>approve.mutate({item,reviewNotes:notes[item.id] || ''})} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.includes('SQL_INJECTION_SAFE') || (notes[item.id] || '').trim().length < 5}>Approve access</Button>
