@@ -25,7 +25,7 @@ function basePayload(order: { amountCents: number; currency: string }) {
 }
 
 function signed(merchant: LabMerchant, orderId: string, signal: Omit<PaymentSignal, 'signature'>): PaymentSignal {
-  return { ...signal, signature: signPayload(merchant.webhookSecret, { orderId, type: signal.claimedStatus, amountCents: signal.claimedAmountCents, currency: signal.claimedCurrency, transactionId: signal.transactionId }) };
+  return { ...signal, signature: signPayload(merchant.webhookSecret, { orderId, eventId: signal.eventId, type: signal.claimedStatus, amountCents: signal.claimedAmountCents, currency: signal.claimedCurrency, transactionId: signal.transactionId }) };
 }
 
 async function pp001(merchant: LabMerchant): Promise<PpTestResult> {
