@@ -59,7 +59,13 @@ paymentLabRouter.post('/providers/stripe/checkout', requirePermission('labmercha
   const input = parse(providerCheckoutSchema, req.body);
   const { merchant } = await getOrCreateLab(org.id, user.id);
   const order = await createLabOrder(merchant.id, input);
-  const checkout = await createStripeSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
+  let checkout;
+  try {
+    checkout = await createStripeSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
+  } catch (error) {
+    await prisma.labOrder.updateMany({ where: { id: order.id, status: 'PENDING' }, data: { status: 'FAILED' } });
+    throw error;
+  }
   await audit(req, { action: 'payment_lab.stripe_sandbox_checkout_created', entityType: 'LabOrder', entityId: order.id, metadata: { provider: 'STRIPE_SANDBOX', amountCents: order.amountCents, currency: order.currency } });
   res.status(201).json({ order: { id: order.id, status: order.status, amountCents: order.amountCents, currency: order.currency }, checkout });
 });
@@ -69,7 +75,13 @@ paymentLabRouter.post('/providers/payhere/checkout', requirePermission('labmerch
   const input = parse(providerCheckoutSchema.extend({ currency: z.enum(['LKR', 'USD']) }), req.body);
   const { merchant } = await getOrCreateLab(org.id, user.id);
   const order = await createLabOrder(merchant.id, input);
-  const checkout = createPayHereSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
+  let checkout;
+  try {
+    checkout = createPayHereSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
+  } catch (error) {
+    await prisma.labOrder.updateMany({ where: { id: order.id, status: 'PENDING' }, data: { status: 'FAILED' } });
+    throw error;
+  }
   await audit(req, { action: 'payment_lab.payhere_sandbox_checkout_created', entityType: 'LabOrder', entityId: order.id, metadata: { provider: 'PAYHERE_SANDBOX', amountCents: order.amountCents, currency: order.currency } });
   res.status(201).json({ order: { id: order.id, status: order.status, amountCents: order.amountCents, currency: order.currency }, checkout });
 });
