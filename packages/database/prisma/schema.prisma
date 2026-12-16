@@ -846,11 +846,15 @@ model DeepScanRun {
   startedAt      DateTime @default(now()) @db.Timestamptz(3)
   leaseExpiresAt DateTime? @db.Timestamptz(3)
   leaseToken     String?   @db.Uuid
+  retestOfRunId  String?   @db.Uuid
   completedAt    DateTime? @db.Timestamptz(3)
 
   request      DeepScanRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
   organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  retestOf     DeepScanRun?    @relation("DeepScanRunRetests", fields: [retestOfRunId], references: [id], onDelete: SetNull)
+  retests      DeepScanRun[]   @relation("DeepScanRunRetests")
 
   @@index([organizationId, startedAt])
   @@index([requestId, startedAt])
+  @@index([retestOfRunId])
 }
