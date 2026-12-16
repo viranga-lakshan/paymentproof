@@ -156,7 +156,7 @@ export function headersModule(headers: Record<string, string | string[]>): ScanM
   }
   const hsts = String(lower.get('strict-transport-security') ?? '');
   if (hsts) {
-    const maxAge = hsts.match(/(?:^|;)\\s*max-age\\s*=\\s*(\\d+)/i);
+    const maxAge = hsts.match(/(?:^|;)\s*max-age\s*=\s*(\d+)/i);
     const seconds = maxAge ? Number(maxAge[1]) : 0;
     if (!maxAge || seconds < 15_552_000) {
       findings.push({
