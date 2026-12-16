@@ -8,9 +8,9 @@ The public scanner is read-only. It makes normal HTTP(S) reads only to a website
 
 | Area | Current coverage | Important limitation |
 |---|---|---|
-| TLS, HTTPS, headers, cookies, DNS | Direct observation of response and DNS configuration | Does not inspect private server configuration |
+| TLS, HTTPS, headers, cookies, DNS | Direct observation of response and DNS configuration; HSTS max-age, CSP script policy, SPF duplicates/permissive `+all`, and DMARC policy posture are checked | Does not inspect private server configuration |
 | Public frontend and API discovery | Crawled public pages/assets and API-like route references | Discovery is not an API security test |
-| XSS | Static indicators for inline handlers and risky DOM sink names | No source-to-sink proof and no script execution |
+| XSS | Static indicators for inline handlers, risky DOM sinks, and same-asset browser-input/API source plus DOM-sink co-occurrence | Heuristic co-occurrence is not taint analysis, runtime proof, or a confirmed exploit; no script execution |
 | SSRF | URL-fetch/redirect-style parameter names and public indicators | No requests to loopback, private, metadata, or internal services |
 | Database exposure | Detects selected credential/connection-string patterns and database error signatures in public HTML | Values are not retained; no database connection or table enumeration |
 | CORS/CSP and security headers | Response header configuration checks | A header anomaly alone does not establish data exposure |
@@ -72,6 +72,7 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 | Reflected XSS verification | Not implemented; requires safe staging fixtures and non-executing verification |
 | Database metadata connector | Not implemented; requires owner-provided read-only access |
 | Payment business-logic testing | Existing mock-lab foundation; keep all scenarios synthetic |
+| Mock payment processing concurrency | Secure mock path uses a single database transaction, atomic PENDING-to-PAID update, unique event id and unique merchant transaction constraints | Applies only to synthetic PaymentProof lab records; not a real provider adapter |
 | Webhook signature/replay and fulfilment tests | Must remain in mock/provider sandbox |
 | Browser print-to-PDF | Implemented |
 | Managed PDF generation, signed immutable snapshots and retest workflow | Not implemented |
