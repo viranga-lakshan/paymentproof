@@ -342,8 +342,13 @@ deepScanRequestsRouter.post('/:id/database-metadata-review', publicScanLimiter, 
   const aad = `integration:${org.id}:DATABASE_METADATA_READONLY`;
   const stored = JSON.parse(new SecretBox(config().DATA_ENCRYPTION_KEY).decrypt(integration.configEnc, aad)) as { connectionString: string };
   const results = await runDatabaseMetadataReview(stored.connectionString);
-  await audit(req, { action: 'deepscan.database_metadata.completed', entityType: 'DeepScanRequest', entityId: request.id, organizationId: org.id, metadata: { findings: results.findings.length, tablesReviewed: results.tableCount, roleCount: results.roleCount, readOnly: true } });
-  res.json({ run: { module: results.module, completedAt: new Date().toISOString(), results } });
+  const runId = randomUUID();
+  await prisma.$executeRawUnsafe(
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status","results","startedAt","completedAt") VALUES ($1::uuid,$2::uuid,$3::uuid,\'COMPLETED\',$4::jsonb,NOW(),NOW())',
+    runId, request.id, org.id, JSON.stringify({ module: results.module, summary: results.summary, scopeNote: results.scopeNote, testedParameters: results.tableCount, requestsSent: 0, tested: [], findings: results.findings, database: results.database, roleCount: results.roleCount, tableCount: results.tableCount, extensionCount: results.extensionCount, settings: results.settings }),
+  );
+  await audit(req, { action: 'deepscan.database_metadata.completed', entityType: 'DeepScanRun', entityId: runId, organizationId: org.id, metadata: { requestId: request.id, findings: results.findings.length, tablesReviewed: results.tableCount, roleCount: results.roleCount, readOnly: true } });
+  res.json({ run: { id: runId, module: results.module, completedAt: new Date().toISOString(), results } });
 });
 
 const apiAuthzTestSchema = z.object({
@@ -374,14 +379,19 @@ deepScanRequestsRouter.post('/:id/api-authz-test', publicScanLimiter, requireAut
     approvedScope: request.approvedScope ?? [request.websiteHost],
     ...input,
   });
+  const runId = randomUUID();
+  await prisma.$executeRawUnsafe(
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status","results","startedAt","completedAt") VALUES ($1::uuid,$2::uuid,$3::uuid,\'COMPLETED\',$4::jsonb,NOW(),NOW())',
+    runId, request.id, org.id, JSON.stringify(results),
+  );
   await audit(req, {
     action: 'deepscan.api_authz.completed',
-    entityType: 'DeepScanRequest',
-    entityId: request.id,
+    entityType: 'DeepScanRun',
+    entityId: runId,
     organizationId: org.id,
-    metadata: { tested: results.tested.length, requestsSent: results.requestsSent, findingCount: results.findings.length, credentialsPersisted: false },
+    metadata: { requestId: request.id, tested: results.tested.length, requestsSent: results.requestsSent, findingCount: results.findings.length, credentialsPersisted: false },
   });
-  res.json({ run: { module: results.module, syntheticOnly: false, completedAt: new Date().toISOString(), summary: { total: results.tested.length, findings: results.findings.length }, results } });
+  res.json({ run: { id: runId, module: results.module, syntheticOnly: false, completedAt: new Date().toISOString(), summary: { total: results.tested.length, findings: results.findings.length }, results } });
 });
 
 deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
