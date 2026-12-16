@@ -61,6 +61,7 @@ function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
 }
 
 function DatabaseMetadataPanel({ requestId, retestOfRunId }: { requestId: string; retestOfRunId?: string }) {
+  const qc = useQueryClient();
   const [connectionString, setConnectionString] = React.useState('');
   const [saved, setSaved] = React.useState(false);
   const [result, setResult] = React.useState<{ summary: string; findings: Array<{ code: string; title: string; severity: string; description: string; recommendation: string }> } | null>(null);
@@ -70,7 +71,7 @@ function DatabaseMetadataPanel({ requestId, retestOfRunId }: { requestId: string
   });
   const run = useMutation({
     mutationFn: () => api<{ run: { results: NonNullable<typeof result> } }>(`/deep-scan-requests/${requestId}/database-metadata-review`, { method: 'POST', body: { retestOfRunId } }),
-    onSuccess: (response) => setResult(response.run.results),
+    onSuccess: async (response) => { setResult(response.run.results); await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] }); },
   });
   return (
     <div className="space-y-3 rounded-lg border border-border p-3">
@@ -88,6 +89,7 @@ function DatabaseMetadataPanel({ requestId, retestOfRunId }: { requestId: string
 }
 
 function ApiAuthzTestPanel({ requestId, retestOfRunId }: { requestId: string; retestOfRunId?: string }) {
+  const qc = useQueryClient();
   const [unauthenticatedPath, setUnauthenticatedPath] = React.useState('/api/me');
   const [ownerResourcePath, setOwnerResourcePath] = React.useState('');
   const [crossTenantResourcePath, setCrossTenantResourcePath] = React.useState('');
@@ -99,7 +101,7 @@ function ApiAuthzTestPanel({ requestId, retestOfRunId }: { requestId: string; re
       method: 'POST',
       body: { unauthenticatedPath, ownerResourcePath, crossTenantResourcePath, ownerBearerToken, otherTenantBearerToken, retestOfRunId },
     }),
-    onSuccess: (response) => setResult(response.run.results),
+    onSuccess: async (response) => { setResult(response.run.results); await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] }); },
   });
   return (
     <div className="space-y-3 rounded-lg border border-border p-3">
