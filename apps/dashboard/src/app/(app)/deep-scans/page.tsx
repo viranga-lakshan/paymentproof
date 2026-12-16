@@ -93,6 +93,7 @@ function ApiAuthzTestPanel({ requestId }: { requestId: string }) {
 
 export default function DeepScanAccessPage() {
   const qc = useQueryClient();
+  const [reportIds, setReportIds] = React.useState<Record<string, string>>({});
   const requests = useQuery({
     queryKey: ['deep-scan-requests'],
     queryFn: () => api<{ items: DeepScanRequest[] }>('/deep-scan-requests'),
@@ -110,6 +111,11 @@ export default function DeepScanAccessPage() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] });
     },
+  });
+
+  const generateReport = useMutation({
+    mutationFn: (runId: string) => api<{ report: { id: string; sha256: string } }>(`/deep-scan-requests/runs/${runId}/reports`, { method: 'POST', body: {} }),
+    onSuccess: (response, runId) => setReportIds((current) => ({ ...current, [runId]: response.report.id })),
   });
 
   const retestRun = useMutation({
@@ -135,6 +141,7 @@ export default function DeepScanAccessPage() {
       <FormError error={runs.error} />
       <FormError error={startRun.error} />
       <FormError error={retestRun.error} />
+      <FormError error={generateReport.error} />
 
       {approved.length === 0 && !requests.isLoading ? (
         <Card>
@@ -207,8 +214,11 @@ export default function DeepScanAccessPage() {
                             </div>
                             <div className="flex items-center gap-2">
                               <Badge tone={statusTone(run.status)}>{run.status}</Badge>
-                              {run.status === 'COMPLETED' && (
-                                <a className="text-xs font-medium text-primary underline underline-offset-4" href={`/api/v1/deep-scan-requests/runs/${run.id}/report.pdf`}>Download PDF</a>
+                              {run.status === 'COMPLETED' && !reportIds[run.id] && (
+                                <Button size="sm" variant="secondary" loading={generateReport.isPending && generateReport.variables === run.id} disabled={generateReport.isPending} onClick={() => generateReport.mutate(run.id)}>Generate immutable PDF</Button>
+                              )}
+                              {reportIds[run.id] && (
+                                <a className="text-xs font-medium text-primary underline underline-offset-4" href={`/api/v1/deep-scan-requests/reports/${reportIds[run.id]}.pdf`}>Download signed-hash PDF</a>
                               )}
                               {run.status === 'COMPLETED' && !activeRun && canRunAssessment && (
                                 <Button size="sm" variant="secondary" loading={retestRun.isPending && retestRun.variables === run.id} disabled={retestRun.isPending} onClick={() => retestRun.mutate(run.id)}>Retest</Button>
