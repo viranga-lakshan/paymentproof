@@ -14,7 +14,7 @@ import { logger } from '../../lib/logger';
 import { publicScanLimiter } from '../../middleware/rate-limit';
 
 export const deepScanRequestsRouter = Router();
-const modules = ['SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL'] as const;
+const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL'] as const;
 const requestSchema = z.object({
   companyName: z.string().trim().min(2).max(200),
   contactName: z.string().trim().min(2).max(150),
@@ -70,21 +70,6 @@ function platformUser(req: Request) {
   return req.ctx.user;
 }
 
-deepScanRequestsRouter.post('/', requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
-  const { user, org } = tenant(req);
-  const input = parse(requestSchema, req.body);
-  const websiteHost = hostOf(input.websiteUrl);
-  const requestedScope = safeScope(input.requestedScope, websiteHost);
-  const id = randomUUID();
-  const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
-    'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference","reviewNotes") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11,$12) RETURNING *',
-    id, org.id, user.id, input.companyName, input.contactName, input.contactEmail, input.websiteUrl, websiteHost,
-    JSON.stringify(requestedScope), JSON.stringify(input.requestedModules), input.documentReference ?? null, input.notes ?? null,
-  );
-  await audit(req, { action: 'deepscan.requested', entityType: 'DeepScanRequest', entityId: id, metadata: { websiteHost, requestedModules: input.requestedModules } });
-  res.status(201).json({ request: rows[0] });
-});
-
 deepScanRequestsRouter.get('/', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
@@ -93,6 +78,43 @@ deepScanRequestsRouter.get('/', requireAuth(), requireOrg, requirePermission('pu
   res.json({ items: rows });
 });
 
+
+
+const adminCreateSchema = z.object({
+  organizationId: z.uuid(),
+  companyName: z.string().trim().min(2).max(200),
+  contactName: z.string().trim().min(2).max(150),
+  contactEmail: z.email().trim().toLowerCase().max(254),
+  websiteUrl: httpUrlSchema,
+  documentReference: z.string().trim().max(500).optional(),
+  includeSqlInjection: z.boolean().default(false),
+});
+
+deepScanRequestsRouter.get('/admin/organizations', requireAuth(), requirePlatformAdmin, async (_req, res) => {
+  const organizations = await prisma.organization.findMany({
+    select: { id: true, name: true },
+    orderBy: { name: 'asc' },
+    take: 500,
+  });
+  res.json({ items: organizations });
+});
+
+deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const user = platformUser(req);
+  const input = parse(adminCreateSchema, req.body);
+  const organization = await prisma.organization.findUnique({ where: { id: input.organizationId }, select: { id: true } });
+  if (!organization) throw notFound('Organization');
+  const websiteHost = hostOf(input.websiteUrl);
+  const id = randomUUID();
+  const requestedModules = input.includeSqlInjection ? ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE'] : ['PASSIVE_WEBSITE_SCAN'];
+  const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11) RETURNING *',
+    id, input.organizationId, user.id, input.companyName, input.contactName, input.contactEmail,
+    input.websiteUrl, websiteHost, JSON.stringify([websiteHost]), JSON.stringify(requestedModules), input.documentReference ?? null,
+  );
+  await audit(req, { action: 'deepscan.admin_created', entityType: 'DeepScanRequest', entityId: id, organizationId: input.organizationId, metadata: { websiteHost, requestedModules, documentReference: input.documentReference ?? null } });
+  res.status(201).json({ request: rows[0] });
+});
 
 deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
@@ -174,7 +196,7 @@ deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatform
   const approvedScope = safeScope(input.approvedScope, request.websiteHost);
   if (!approvedScope.includes(request.websiteHost)) throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the submitted website host');
   const approvedModules = [...new Set(input.approvedModules)];
-  if (approvedModules.some((m) => m !== 'SQL_INJECTION_SAFE')) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'Only the SQL injection module is currently available for deep-scan execution');
+  if (approvedModules.some((m) => !['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE'].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
   if (approvedModules.some((m) => !request.requestedModules.includes(m))) throw unprocessable('MODULE_SCOPE_MISMATCH', 'Only requested modules can be approved');
   const now = new Date();
   const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
