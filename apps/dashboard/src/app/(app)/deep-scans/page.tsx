@@ -1,0 +1,125 @@
+'use client';
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { FileCheck2, ShieldCheck } from 'lucide-react';
+import * as React from 'react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Alert, EmptyState, FormError, PageHeader } from '@/components/ui/feedback';
+import { Field, Input, Textarea } from '@/components/ui/form';
+import { useSession } from '@/hooks/session';
+import { api } from '@/lib/api';
+import { formatDateTime } from '@/lib/format';
+
+const MODULES = [
+  ['SQL_INJECTION_SAFE', 'SQL injection checks', 'Controlled, non-destructive SQLi indicators and verification.'],
+  ['API_SECURITY', 'API security', 'Public API discovery and scoped security checks.'],
+  ['AUTHENTICATION', 'Authentication review', 'Session, token and access-control review.'],
+  ['CONFIGURATION', 'Backend configuration', 'Observable configuration leaks and unsafe exposure.'],
+  ['TLS_HEADERS', 'TLS and security headers', 'Transport and browser security configuration.'],
+  ['WEBSITE_CRAWL', 'Website and endpoint discovery', 'In-scope pages, scripts and API references.'],
+] as const;
+
+type RequestItem = {
+  id: string; companyName: string; websiteUrl: string; websiteHost: string; status: string;
+  requestedModules: string[]; createdAt: string; expiresAt: string | null; reviewNotes: string | null;
+};
+
+export default function DeepScanAccessPage() {
+  const { org, timeZone } = useSession();
+  const qc = useQueryClient();
+  const [companyName, setCompanyName] = React.useState('');
+  const [contactName, setContactName] = React.useState('');
+  const [contactEmail, setContactEmail] = React.useState('');
+  const [websiteUrl, setWebsiteUrl] = React.useState('');
+  const [scope, setScope] = React.useState('');
+  const [selected, setSelected] = React.useState<string[]>(['SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL']);
+  const [documentReference, setDocumentReference] = React.useState('');
+  const [notes, setNotes] = React.useState('');
+  const [documentsSent, setDocumentsSent] = React.useState(false);
+
+  const requests = useQuery({
+    queryKey: ['deep-scan-requests', org.id],
+    queryFn: () => api<{ items: RequestItem[] }>('/deep-scan-requests'),
+  });
+  const submit = useMutation({
+    mutationFn: () => api<{ request: RequestItem }>('/deep-scan-requests', {
+      method: 'POST',
+      body: {
+        companyName, contactName, contactEmail, websiteUrl,
+        requestedScope: scope.split(',').map((s) => s.trim()).filter(Boolean),
+        requestedModules: selected, documentEmailSent: documentsSent,
+        documentReference: documentReference || undefined, notes: notes || undefined,
+      },
+    }),
+    onSuccess: async () => {
+      setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl('');
+      setScope(''); setDocumentReference(''); setNotes(''); setDocumentsSent(false);
+      await qc.invalidateQueries({ queryKey: ['deep-scan-requests', org.id] });
+    },
+  });
+
+  return (
+    <>
+      <PageHeader title="Deep Scan Access" description="Submit your company website and requested testing scope. The PaymentProof review team checks the documents you send by email and manually enables testing." />
+      <div className="grid gap-4 xl:grid-cols-[1.1fr_0.9fr]">
+        <Card>
+          <CardHeader>
+            <CardTitle>Request deep testing</CardTitle>
+            <CardDescription>Send your company documents to the review team using the contact email supplied by PaymentProof. No DNS or website file verification is used in this process.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); submit.mutate(); }}>
+              <FormError error={submit.error} />
+              {submit.isSuccess && <Alert tone="success" title="Request submitted">Your request is waiting for manual review. Deep testing remains disabled until it is approved.</Alert>}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field id="company" label="Company name"><Input value={companyName} onChange={(e) => setCompanyName(e.target.value)} required /></Field>
+                <Field id="contact" label="Contact person"><Input value={contactName} onChange={(e) => setContactName(e.target.value)} required /></Field>
+                <Field id="contact-email" label="Business email"><Input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} required /></Field>
+                <Field id="website" label="Live website URL"><Input type="url" placeholder="https://example.com" value={websiteUrl} onChange={(e) => setWebsiteUrl(e.target.value)} required /></Field>
+              </div>
+              <Field id="scope" label="Requested domain scope" hint="Comma-separated hosts. Example: example.com, api.example.com">
+                <Input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="example.com, api.example.com" required />
+              </Field>
+              <div>
+                <p className="mb-2 text-sm font-medium text-fg">Testing modules requested</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {MODULES.map(([key, label, desc]) => (
+                    <label key={key} className="flex cursor-pointer gap-2 rounded-lg border border-border p-3">
+                      <input type="checkbox" checked={selected.includes(key)} onChange={(e) => setSelected((old) => e.target.checked ? [...old, key] : old.filter((x) => x !== key))} />
+                      <span><span className="block text-sm font-medium text-fg">{label}</span><span className="block text-xs text-muted">{desc}</span></span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <Field id="doc-ref" label="Email subject / document reference" hint="Optional reference to help the review team locate your email.">
+                <Input value={documentReference} onChange={(e) => setDocumentReference(e.target.value)} />
+              </Field>
+              <Field id="notes" label="Additional notes"><Textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
+              <label className="flex items-start gap-2 text-sm text-fg">
+                <input type="checkbox" checked={documentsSent} onChange={(e) => setDocumentsSent(e.target.checked)} />
+                I have emailed the company testing permission documents to the PaymentProof review team.
+              </label>
+              <Button type="submit" loading={submit.isPending} disabled={!documentsSent || selected.length === 0}>Submit for manual review</Button>
+            </form>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle className="flex items-center gap-2"><ShieldCheck className="size-4" /> Your requests</CardTitle><CardDescription>Approval is linked to the exact website scope, selected modules and expiry date.</CardDescription></CardHeader>
+          <CardContent className="space-y-3">
+            {requests.isLoading ? <p className="text-sm text-muted">Loading requests…</p> : requests.isError ? <FormError error={requests.error} /> : !requests.data?.items.length ? <EmptyState icon={FileCheck2} title="No requests yet" description="Submit your first deep scan request." /> : requests.data.items.map((item) => (
+              <div key={item.id} className="rounded-lg border border-border p-3">
+                <div className="flex items-center justify-between gap-2"><span className="font-medium text-fg">{item.companyName}</span><Badge tone={item.status === 'APPROVED' ? 'ok' : item.status === 'REJECTED' ? 'danger' : 'warn'}>{item.status.replaceAll('_', ' ')}</Badge></div>
+                <p className="mt-1 break-all font-mono text-xs text-muted">{item.websiteUrl}</p>
+                <p className="mt-2 text-xs text-muted">{item.requestedModules.length} modules · Submitted {formatDateTime(item.createdAt, timeZone)}</p>
+                {item.expiresAt && <p className="text-xs text-muted">Access expires {formatDateTime(item.expiresAt, timeZone)}</p>}
+                {item.reviewNotes && <p className="mt-2 text-sm text-muted">{item.reviewNotes}</p>}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
+    </>
+  );
+}
