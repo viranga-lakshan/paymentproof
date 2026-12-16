@@ -18,7 +18,7 @@ type ReviewItem = {
 };
 const MODULE_LABELS: Record<string,string> = {
   SQL_INJECTION_SAFE: 'SQL injection checks', API_SECURITY: 'API security', AUTHENTICATION: 'Authentication',
-  CONFIGURATION: 'Backend configuration', TLS_HEADERS: 'TLS and headers', WEBSITE_CRAWL: 'Website crawl',
+  CONFIGURATION: 'Backend configuration', TLS_HEADERS: 'TLS and headers', WEBSITE_CRAWL: 'Website crawl (planned)',
 };
 
 export default function DeepScanAdminPage() {
@@ -35,7 +35,7 @@ export default function DeepScanAdminPage() {
       method: 'POST', org: false, body: {
         documentsReceived: received[item.id] === true,
         approvedScope: (scope[item.id] || item.websiteHost).split(',').map((x) => x.trim()).filter(Boolean),
-        approvedModules: item.requestedModules, reviewNotes, validityDays: 7,
+        approvedModules: item.requestedModules.filter((m) => m === 'SQL_INJECTION_SAFE'), reviewNotes, validityDays: 7,
       },
     }),
     onSuccess: () => qc.invalidateQueries({queryKey: ['platform-deep-scan-requests']}),
@@ -70,7 +70,7 @@ export default function DeepScanAdminPage() {
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={received[item.id] ?? false} onChange={(e)=>setReceived((s)=>({...s,[item.id]:e.target.checked}))}/> Documents received and manually reviewed</label>
                   <div className="flex flex-wrap justify-end gap-2">
                     <Button variant="secondary" onClick={()=>reject.mutate(item)} loading={reject.isPending}>Reject</Button>
-                    <Button onClick={()=>approve.mutate({item,reviewNotes:notes[item.id] || ''})} loading={approve.isPending} disabled={!received[item.id] || (notes[item.id] || '').trim().length < 5}>Approve access</Button>
+                    <Button onClick={()=>approve.mutate({item,reviewNotes:notes[item.id] || ''})} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.includes('SQL_INJECTION_SAFE') || (notes[item.id] || '').trim().length < 5}>Approve access</Button>
                   </div>
                 </div>
               )}
