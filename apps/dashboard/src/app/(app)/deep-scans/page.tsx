@@ -60,6 +60,33 @@ function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
   return 'accent';
 }
 
+function DatabaseMetadataPanel({ requestId }: { requestId: string }) {
+  const [connectionString, setConnectionString] = React.useState('');
+  const [saved, setSaved] = React.useState(false);
+  const [result, setResult] = React.useState<{ summary: string; findings: Array<{ code: string; title: string; severity: string; description: string; recommendation: string }> } | null>(null);
+  const save = useMutation({
+    mutationFn: () => api(`/deep-scan-requests/${requestId}/database-metadata-config`, { method: 'POST', body: { connectionString } }),
+    onSuccess: () => { setConnectionString(''); setSaved(true); },
+  });
+  const run = useMutation({
+    mutationFn: () => api<{ run: { results: NonNullable<typeof result> } }>(`/deep-scan-requests/${requestId}/database-metadata-review`, { method: 'POST', body: {} }),
+    onSuccess: (response) => setResult(response.run.results),
+  });
+  return (
+    <div className="space-y-3 rounded-lg border border-border p-3">
+      <div><h3 className="text-sm font-semibold">Read-only PostgreSQL metadata review</h3><p className="text-xs text-muted">Use a dedicated read-only database role and TLS connection. The hostname must be allow-listed by the PaymentProof operator. The connector queries PostgreSQL catalogs only and does not read application rows.</p></div>
+      <label className="block text-xs">Read-only PostgreSQL connection string<input type="password" autoComplete="off" className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" placeholder="postgresql://readonly:***@db.example.com:5432/app?sslmode=require" value={connectionString} onChange={(e)=>setConnectionString(e.target.value)} /></label>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="secondary" onClick={()=>save.mutate()} loading={save.isPending} disabled={!connectionString.startsWith('postgres')}>Encrypt and save connector</Button>
+        <Button size="sm" onClick={()=>run.mutate()} loading={run.isPending} disabled={!saved}>Run metadata review</Button>
+      </div>
+      <FormError error={save.error ?? run.error} />
+      {saved && <p className="text-xs text-muted">Connector saved encrypted at rest. The connection string was cleared from this form.</p>}
+      {result && <div className="space-y-2 text-xs"><strong>{result.summary}</strong>{result.findings.map((finding)=><div key={finding.code+finding.title} className="rounded bg-surface-2 p-2"><strong>{finding.severity} · {finding.title}</strong><p className="mt-1">{finding.description}</p><p className="mt-1">Fix: {finding.recommendation}</p></div>)}</div>}
+    </div>
+  );
+}
+
 function ApiAuthzTestPanel({ requestId }: { requestId: string }) {
   const [unauthenticatedPath, setUnauthenticatedPath] = React.useState('/api/me');
   const [ownerResourcePath, setOwnerResourcePath] = React.useState('');
@@ -182,6 +209,7 @@ export default function DeepScanAccessPage() {
                     {modules.map((module) => <Badge key={module}>{module.replaceAll('_', ' ')}</Badge>)}
                   </div>
                   {modules.includes('API_SECURITY') && <ApiAuthzTestPanel requestId={item.id} />}
+                  {modules.includes('DATABASE_METADATA') && <DatabaseMetadataPanel requestId={item.id} />}
                   {canRunAssessment ? (
                     <div className="flex flex-wrap items-center gap-3">
                       <Button
