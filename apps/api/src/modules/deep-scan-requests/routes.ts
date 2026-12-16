@@ -69,13 +69,15 @@ function findingDeltaNote(value: unknown): string {
   return ' Retest comparison — ' + parts.join('; ') + '.';
 }
 
-async function loadRetestParent(parentId: string | undefined, requestId: string, organizationId: string) {
+async function loadRetestParent(parentId: string | undefined, requestId: string, organizationId: string, expectedModule: string) {
   if (!parentId) return null;
   const rows = await prisma.$queryRawUnsafe<Array<{ id: string; results: unknown }>>(
     'SELECT "id","results" FROM "DeepScanRun" WHERE "id"=$1::uuid AND "requestId"=$2::uuid AND "organizationId"=$3::uuid AND "status"=\'COMPLETED\' LIMIT 1',
     parentId, requestId, organizationId,
   );
   if (!rows[0]) throw unprocessable('INVALID_RETEST_PARENT', 'Retest parent must be a completed run for this approved request');
+  const previousResults = rows[0].results && typeof rows[0].results === 'object' ? rows[0].results as Record<string, unknown> : {};
+  if (previousResults.module !== expectedModule) throw unprocessable('RETEST_MODULE_MISMATCH', 'Retest parent must be from the same assessment module');
   return rows[0];
 }
 
@@ -318,14 +320,18 @@ deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermis
 
 deepScanRequestsRouter.post('/runs/:runId/retest', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
   const { org } = tenant(req);
-  const previousRuns = await prisma.$queryRawUnsafe<Array<{ id: string; requestId: string; status: string }>>(
-    'SELECT "id","requestId","status" FROM "DeepScanRun" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
+  const previousRuns = await prisma.$queryRawUnsafe<Array<{ id: string; requestId: string; status: string; results: unknown }>>(
+    'SELECT "id","requestId","status","results" FROM "DeepScanRun" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
     req.params.runId, org.id,
   );
   const previous = previousRuns[0];
   if (!previous) throw notFound('Previous assessment run');
   if (previous.status !== 'COMPLETED') {
     throw unprocessable('RETEST_REQUIRES_COMPLETED_RUN', 'Only a completed assessment can be retested');
+  }
+  const previousResults = previous.results && typeof previous.results === 'object' ? previous.results as Record<string, unknown> : {};
+  if (previousResults.module !== 'deep_security_assessment') {
+    throw unprocessable('RETEST_MODULE_MISMATCH', 'Use the module-specific retest control for API and database metadata assessments');
   }
   const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
@@ -402,7 +408,7 @@ deepScanRequestsRouter.post('/:id/database-metadata-review', publicScanLimiter, 
   if (!integration) throw unprocessable('DATABASE_CONNECTOR_NOT_CONFIGURED', 'Configure an allow-listed TLS read-only PostgreSQL connection first');
   const aad = `integration:${org.id}:DATABASE_METADATA_READONLY`;
   const stored = JSON.parse(new SecretBox(config().DATA_ENCRYPTION_KEY).decrypt(integration.configEnc, aad)) as { connectionString: string };
-  const parent = await loadRetestParent(retestOfRunId, request.id, org.id);
+  const parent = await loadRetestParent(retestOfRunId, request.id, org.id, 'database_metadata_readonly');
   const results = await runDatabaseMetadataReview(stored.connectionString);
   const findingDelta = parent ? calculateFindingDelta(results.findings, parent.results) : undefined;
   const runId = randomUUID();
@@ -440,7 +446,7 @@ deepScanRequestsRouter.post('/:id/api-authz-test', publicScanLimiter, requireAut
     throw unprocessable('MODULE_NOT_APPROVED', 'API_SECURITY was not included in the approved modules');
   }
   const { retestOfRunId, ...credentials } = input;
-  const parent = await loadRetestParent(retestOfRunId, request.id, org.id);
+  const parent = await loadRetestParent(retestOfRunId, request.id, org.id, 'api_authz_read_only');
   const rawResults = await runReadOnlyApiAuthorizationChecks({
     baseUrl: request.websiteUrl,
     approvedScope: request.approvedScope ?? [request.websiteHost],
