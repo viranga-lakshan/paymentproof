@@ -147,7 +147,7 @@ export default function DeepScanAccessPage() {
         <Card>
           <CardHeader><CardTitle className="flex items-center gap-2"><ShieldCheck className="size-4" /> Your requests</CardTitle><CardDescription>Approval is linked to the exact website scope, selected modules and expiry date.</CardDescription></CardHeader>
           <CardContent className="space-y-3">
-            {requests.isLoading ? <p className="text-sm text-muted">Loading requests…</p> : requests.isError ? <FormError error={requests.error} /> : !requests.data?.items.length ? <EmptyState icon={FileCheck2} title="No requests yet" description="Submit your first deep scan request." /> : requests.data.items.map((item) => <DeepScanRequestCard key={item.id} item={item} timeZone={timeZone} />))}
+            {requests.isLoading ? <p className="text-sm text-muted">Loading requests…</p> : requests.isError ? <FormError error={requests.error} /> : !requests.data?.items.length ? <EmptyState icon={FileCheck2} title="No requests yet" description="Submit your first deep scan request." /> : requests.data.items.map((item) => <DeepScanRequestCard key={item.id} item={item} timeZone={timeZone} />)}
           </CardContent>
         </Card>
       </div>
