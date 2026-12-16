@@ -23,18 +23,18 @@ export async function runSafeSsrfCallbackAssessment(
   organizationId: string,
   requestId: string,
 ) {
-  const token = randomToken(32);
-  const tokenHash = sha256Hex(token);
-  const callbackId = randomUUID();
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  await prisma.ssrfCallbackToken.create({
-    data: { id: callbackId, organizationId, requestId, tokenHash, expiresAt },
-  });
   const callbackUrl = new URL(callbackBaseUrl);
   if (callbackUrl.protocol !== 'https:' && callbackUrl.hostname !== 'localhost') {
     throw new Error('SSRF callback receiver must use HTTPS');
   }
+  const token = randomToken(32);
+  const tokenHash = sha256Hex(token);
+  const callbackId = randomUUID();
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
   const sink = new URL(token, callbackUrl.toString().replace(/\/$/, '') + '/').toString();
+  await prisma.ssrfCallbackToken.create({
+    data: { id: callbackId, organizationId, requestId, tokenHash, expiresAt },
+  });
   const policy: NetworkPolicy = { allowedHostPatterns: approvedScope, allowPrivateNetworks: false };
   const seed = await safeFetch(targetUrl, policy, {
     method: 'GET', timeoutMs: 8_000, maxBytes: 512 * 1024, maxRedirects: 3,
@@ -61,12 +61,12 @@ export async function runSafeSsrfCallbackAssessment(
     if (!key) continue;
     const probe = new URL(candidate);
     probe.searchParams.set(key, sink);
+    requestsSent += 1;
     try {
       const response = await safeFetch(probe.toString(), policy, {
         method: 'GET', timeoutMs: 6_000, maxBytes: 128 * 1024, maxRedirects: 2,
         headers: { accept: 'text/html,*/*' },
       });
-      requestsSent += 1;
       tested.push({ url: redactedUrl(candidate), parameter: key, status: response.status, callbackId });
     } catch {
       tested.push({ url: redactedUrl(candidate), parameter: key, result: 'blocked_or_timeout', callbackId });
