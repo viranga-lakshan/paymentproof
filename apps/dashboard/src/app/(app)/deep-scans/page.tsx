@@ -78,7 +78,7 @@ function DatabaseMetadataPanel({ requestId }: { requestId: string }) {
       <label className="block text-xs">Read-only PostgreSQL connection string<input type="password" autoComplete="off" className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" placeholder="postgresql://readonly:***@db.example.com:5432/app?sslmode=require" value={connectionString} onChange={(e)=>setConnectionString(e.target.value)} /></label>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" onClick={()=>save.mutate()} loading={save.isPending} disabled={!connectionString.startsWith('postgres')}>Encrypt and save connector</Button>
-        <Button size="sm" onClick={()=>run.mutate()} loading={run.isPending} disabled={!saved}>Run metadata review</Button>
+        <Button size="sm" onClick={()=>run.mutate()} loading={run.isPending} disabled={run.isPending}>Run metadata review</Button>
       </div>
       <FormError error={save.error ?? run.error} />
       {saved && <p className="text-xs text-muted">Connector saved encrypted at rest. The connection string was cleared from this form.</p>}
@@ -226,7 +226,7 @@ export default function DeepScanAccessPage() {
                       )}
                     </div>
                   ) : (
-                    <p className="text-sm text-muted">No supported active verification module (SQL, reflected-input or SSRF callback) was included in the approved modules. Ask the administrator to review an updated authorization request.</p>
+                    <p className="text-sm text-muted">No queued scan module (SQL, reflected-input or SSRF callback) was approved. Use the separate API and database review panels above when those modules are approved. Ask the administrator to review an updated authorization request.</p>
                   )}
 
                   {itemRuns.length > 0 && (
