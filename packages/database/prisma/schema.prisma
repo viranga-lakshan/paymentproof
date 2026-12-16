@@ -592,6 +592,9 @@ model LabOrder {
   webhookEvents LabWebhookEvent[]
 
   @@index([merchantId, status])
+  // A provider transaction may settle at most one order for a merchant.
+  // PostgreSQL permits multiple NULL values in this unique index.
+  @@unique([merchantId, providerTxnId])
 }
 
 model LabWebhookEvent {
