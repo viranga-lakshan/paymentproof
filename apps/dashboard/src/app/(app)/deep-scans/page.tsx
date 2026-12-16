@@ -1,24 +1,200 @@
 'use client';
 
-import { MailCheck } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Clock3, Play, ShieldCheck } from 'lucide-react';
+import * as React from 'react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { PageHeader } from '@/components/ui/feedback';
+import { EmptyState, FormError, PageHeader } from '@/components/ui/feedback';
+import { api } from '@/lib/api';
+
+type DeepScanRequest = {
+  id: string;
+  companyName: string;
+  websiteUrl: string;
+  websiteHost: string;
+  status: string;
+  approvedModules: string[] | null;
+  expiresAt: string | null;
+};
+
+type SqlFinding = {
+  code: string;
+  title: string;
+  severity: string;
+  confidence: string;
+  description: string;
+  recommendation: string;
+  evidence: Record<string, string | number | boolean>;
+};
+
+type SqlRunResult = {
+  module: string;
+  summary: string;
+  scopeNote: string;
+  testedParameters: number;
+  requestsSent: number;
+  tested: Array<Record<string, string | number>>;
+  findings: SqlFinding[];
+};
+
+type DeepScanRun = {
+  id: string;
+  requestId: string;
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | string;
+  results: SqlRunResult | null;
+  error: string | null;
+  startedAt: string;
+  completedAt: string | null;
+};
+
+function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
+  if (status === 'COMPLETED') return 'ok';
+  if (status === 'FAILED') return 'danger';
+  if (status === 'QUEUED' || status === 'RUNNING') return 'warn';
+  return 'accent';
+}
 
 export default function DeepScanAccessPage() {
+  const qc = useQueryClient();
+  const requests = useQuery({
+    queryKey: ['deep-scan-requests'],
+    queryFn: () => api<{ items: DeepScanRequest[] }>('/deep-scan-requests'),
+  });
+  const runs = useQuery({
+    queryKey: ['deep-scan-runs'],
+    queryFn: () => api<{ items: DeepScanRun[] }>('/deep-scan-requests/runs'),
+    refetchInterval: (query) =>
+      query.state.data?.items.some((item) => item.status === 'QUEUED' || item.status === 'RUNNING') ? 2500 : false,
+  });
+
+  const startRun = useMutation({
+    mutationFn: (requestId: string) =>
+      api<{ run: { id: string; status: string } }>(`/deep-scan-requests/${requestId}/run`, { method: 'POST', body: {} }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] });
+    },
+  });
+
+  const approved = requests.data?.items.filter((item) => item.status === 'APPROVED') ?? [];
+  const runItems = runs.data?.items ?? [];
+
   return (
     <>
-      <PageHeader title="Website Assessment Requests" description="Website assessment intake is handled by the PaymentProof review team." />
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2"><MailCheck className="size-5"/> Send your website details by email</CardTitle>
-          <CardDescription>There is no client-side website submission form. The PaymentProof team will add your website after receiving your request.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2 text-sm text-muted">
-          <p>Please email the PaymentProof team using the contact address provided to you.</p>
-          <p>Include your company name, contact person, business email, website URL, requested testing scope, and signed written authorization from the website owner.</p>
-          <p>The team will manually review your authorization document. Your website will become available in the scanner only after an administrator approves the website and its scope.</p>
-        </CardContent>
-      </Card>
+      <PageHeader
+        title="Authorized Deep Security Assessments"
+        description="Run the bounded SQL injection assessment only against websites whose written authorization, exact host scope, module and expiry have been approved by a platform administrator."
+      />
+      <FormError error={requests.error} />
+      <FormError error={runs.error} />
+      <FormError error={startRun.error} />
+
+      {approved.length === 0 && !requests.isLoading ? (
+        <Card>
+          <EmptyState
+            icon={ShieldCheck}
+            title="No approved deep-assessment access"
+            description="Send the PaymentProof team your website details and signed authorization document. An administrator must review and approve the scope before a deep assessment can be started."
+          />
+        </Card>
+      ) : (
+        <div className="space-y-4">
+          {approved.map((item) => {
+            const modules = item.approvedModules ?? [];
+            const sqlApproved = modules.includes('SQL_INJECTION_SAFE');
+            const activeRun = runItems.find((run) => run.requestId === item.id && (run.status === 'QUEUED' || run.status === 'RUNNING'));
+            const itemRuns = runItems.filter((run) => run.requestId === item.id);
+            return (
+              <Card key={item.id}>
+                <CardHeader>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <CardTitle>{item.companyName}</CardTitle>
+                      <CardDescription className="break-all font-mono">{item.websiteUrl}</CardDescription>
+                    </div>
+                    <Badge tone="ok">Approved</Badge>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap gap-2 text-xs text-muted">
+                    <span>Approved host: {item.websiteHost}</span>
+                    <span>·</span>
+                    <span>Expires: {item.expiresAt ? new Date(item.expiresAt).toLocaleString() : 'Not set'}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {modules.map((module) => <Badge key={module}>{module.replaceAll('_', ' ')}</Badge>)}
+                  </div>
+                  {sqlApproved ? (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Button
+                        onClick={() => startRun.mutate(item.id)}
+                        loading={startRun.isPending && startRun.variables === item.id}
+                        disabled={Boolean(activeRun) || startRun.isPending}
+                      >
+                        <Play className="size-4" /> Run SQL injection assessment
+                      </Button>
+                      {activeRun && (
+                        <Badge tone={statusTone(activeRun.status)}>
+                          {activeRun.status === 'QUEUED' ? 'Waiting in queue' : 'Assessment running'}
+                        </Badge>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-muted">SQL_INJECTION_SAFE was not included in the approved modules. Ask the administrator to review a new or updated authorization request.</p>
+                  )}
+
+                  {itemRuns.length > 0 && (
+                    <div className="space-y-3 border-t border-border pt-3">
+                      <h3 className="text-sm font-semibold">Assessment history</h3>
+                      {itemRuns.map((run) => (
+                        <div key={run.id} className="space-y-2 rounded-md border border-border p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-xs text-muted">
+                              <Clock3 className="size-3.5" />
+                              {new Date(run.startedAt).toLocaleString()}
+                            </div>
+                            <Badge tone={statusTone(run.status)}>{run.status}</Badge>
+                          </div>
+                          {run.error && <p className="text-sm text-danger">{run.error}</p>}
+                          {run.results && (
+                            <>
+                              <p className="text-sm text-muted">{run.results.summary}</p>
+                              <p className="text-xs text-muted">{run.results.testedParameters} parameter(s) reviewed · {run.results.requestsSent} bounded request(s)</p>
+                              <p className="text-xs text-muted">{run.results.scopeNote}</p>
+                              {run.results.findings.length === 0 ? (
+                                <p className="text-sm text-muted">No SQL injection indicators were observed in the eligible parameters. This does not prove the application is free of SQL injection.</p>
+                              ) : (
+                                <div className="space-y-3">
+                                  {run.results.findings.map((finding, index) => (
+                                    <article key={finding.code + index} className="border-t border-border pt-2">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <Badge tone={finding.severity === 'HIGH' ? 'danger' : 'warn'}>{finding.severity}</Badge>
+                                        <span className="text-sm font-semibold">{finding.title}</span>
+                                        <span className="text-[11px] text-muted">Confidence: {finding.confidence}</span>
+                                      </div>
+                                      <p className="mt-1 text-sm text-muted">{finding.description}</p>
+                                      <p className="mt-1 text-sm"><strong>Remediation:</strong> {finding.recommendation}</p>
+                                      <details className="mt-1">
+                                        <summary className="cursor-pointer text-xs text-muted">Evidence metadata</summary>
+                                        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-[11px] text-muted">{JSON.stringify(finding.evidence, null, 2)}</pre>
+                                      </details>
+                                    </article>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
     </>
   );
 }
