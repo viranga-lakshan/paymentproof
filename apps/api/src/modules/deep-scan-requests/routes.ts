@@ -3,7 +3,8 @@ import { httpUrlSchema, z } from '@paymentproof/validation';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import ipaddr from 'ipaddr.js';
-import { normalizeHost, normalizeHostPattern } from '@paymentproof/security-utils';
+import { normalizeHost, normalizeHostPattern, SecretBox } from '@paymentproof/security-utils';
+import { config } from '../../config/env';
 import { audit } from '../../lib/audit';
 import { tenant } from '../../lib/context';
 import { forbidden, notFound, unprocessable } from '../../lib/errors';
@@ -12,9 +13,10 @@ import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../mi
 import { publicScanLimiter } from '../../middleware/rate-limit';
 import { renderAssessmentPdf } from './pdf-report';
 import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
+import { runDatabaseMetadataReview } from './database-metadata';
 
 export const deepScanRequestsRouter = Router();
-const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE'] as const;
+const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA'] as const;
 const approvalSchema = z.object({
   documentsReceived: z.literal(true),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
@@ -80,6 +82,7 @@ const adminCreateSchema = z.object({
   includeReflectedXss: z.boolean().default(false),
   includeSsrfCallback: z.boolean().default(false),
   includeApiSecurity: z.boolean().default(false),
+  includeDatabaseMetadata: z.boolean().default(false),
 });
 
 deepScanRequestsRouter.get('/admin/organizations', requireAuth(), requirePlatformAdmin, async (_req, res) => {
@@ -98,7 +101,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
   if (!organization) throw notFound('Organization');
   const websiteHost = hostOf(input.websiteUrl);
   const id = randomUUID();
-  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : [])];
+  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : [])];
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11) RETURNING *',
     id, input.organizationId, user.id, input.companyName, input.contactName, input.contactEmail,
@@ -289,6 +292,58 @@ deepScanRequestsRouter.post('/runs/:runId/retest', publicScanLimiter, requireAut
     metadata: { requestId: request.id, retestOfRunId: previous.id, websiteHost: request.websiteHost },
   });
   res.status(202).json({ run: { id, status: 'QUEUED', retestOfRunId: previous.id } });
+});
+
+const databaseMetadataConfigSchema = z.object({
+  connectionString: z.string().min(20).max(4096).startsWith('postgres'),
+});
+
+deepScanRequestsRouter.post('/:id/database-metadata-config', requireAuth(), requireOrg, requirePermission('publicscan.create'), requireMfa, async (req, res) => {
+  const { org } = tenant(req);
+  const input = parse(databaseMetadataConfigSchema, req.body);
+  const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
+    req.params.id, org.id,
+  );
+  const request = requests[0];
+  if (!request) throw notFound('Deep scan request');
+  if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date() || !request.approvedModules?.includes('DATABASE_METADATA')) {
+    throw unprocessable('DATABASE_METADATA_NOT_APPROVED', 'Database metadata review requires current explicit administrator approval');
+  }
+  const parsedUrl = new URL(input.connectionString);
+  const allowedHosts = config().DB_METADATA_ALLOWED_HOSTS;
+  if (!allowedHosts.includes(parsedUrl.hostname.toLowerCase())) throw unprocessable('DATABASE_HOST_NOT_ALLOWED', 'Database host is not in the operator allowlist');
+  if (!['require', 'verify-ca', 'verify-full'].includes(parsedUrl.searchParams.get('sslmode') ?? '')) {
+    throw unprocessable('DATABASE_TLS_REQUIRED', 'Connection string must include sslmode=require or stronger');
+  }
+  const aad = `integration:${org.id}:DATABASE_METADATA_READONLY`;
+  const configEnc = new SecretBox(config().DATA_ENCRYPTION_KEY).encrypt(JSON.stringify({ connectionString: input.connectionString }), aad);
+  const existing = await prisma.integration.findFirst({ where: { organizationId: org.id, type: 'DATABASE_METADATA_READONLY' } });
+  const integration = existing
+    ? await prisma.integration.update({ where: { id: existing.id }, data: { configEnc, name: 'Read-only database metadata connector' } })
+    : await prisma.integration.create({ data: { organizationId: org.id, type: 'DATABASE_METADATA_READONLY', name: 'Read-only database metadata connector', configEnc } });
+  await audit(req, { action: 'deepscan.database_metadata.configured', entityType: 'Integration', entityId: integration.id, organizationId: org.id, metadata: { host: parsedUrl.hostname, encryptedAtRest: true, tlsRequired: true } });
+  res.status(204).end();
+});
+
+deepScanRequestsRouter.post('/:id/database-metadata-review', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
+  const { org } = tenant(req);
+  const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
+    req.params.id, org.id,
+  );
+  const request = requests[0];
+  if (!request) throw notFound('Deep scan request');
+  if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date() || !request.approvedModules?.includes('DATABASE_METADATA')) {
+    throw unprocessable('DATABASE_METADATA_NOT_APPROVED', 'Database metadata review requires current explicit administrator approval');
+  }
+  const integration = await prisma.integration.findFirst({ where: { organizationId: org.id, type: 'DATABASE_METADATA_READONLY' } });
+  if (!integration) throw unprocessable('DATABASE_CONNECTOR_NOT_CONFIGURED', 'Configure an allow-listed TLS read-only PostgreSQL connection first');
+  const aad = `integration:${org.id}:DATABASE_METADATA_READONLY`;
+  const stored = JSON.parse(new SecretBox(config().DATA_ENCRYPTION_KEY).decrypt(integration.configEnc, aad)) as { connectionString: string };
+  const results = await runDatabaseMetadataReview(stored.connectionString);
+  await audit(req, { action: 'deepscan.database_metadata.completed', entityType: 'DeepScanRequest', entityId: request.id, organizationId: org.id, metadata: { findings: results.findings.length, tablesReviewed: results.tableCount, roleCount: results.roleCount, readOnly: true } });
+  res.json({ run: { module: results.module, completedAt: new Date().toISOString(), results } });
 });
 
 const apiAuthzTestSchema = z.object({
