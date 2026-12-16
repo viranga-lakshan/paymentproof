@@ -2,6 +2,12 @@ import { safeFetch, type NetworkPolicy } from '@paymentproof/security-utils';
 
 type ApiProbe = { status: number; bytes: number; durationMs: number };
 
+function redactedPath(path: string): string {
+  const url = new URL(path, 'https://approved.invalid');
+  for (const key of url.searchParams.keys()) url.searchParams.set(key, '[REDACTED]');
+  return url.pathname + url.search;
+}
+
 function sameOriginPath(base: URL, path: string): URL {
   const url = new URL(path, base);
   if (url.origin !== base.origin || url.username || url.password || url.hash) {
@@ -56,7 +62,7 @@ export async function runReadOnlyApiAuthorizationChecks(input: {
       confidence: 'HIGH',
       description: 'The supplied protected GET route returned a success status without an Authorization header.',
       recommendation: 'Enforce authentication middleware on the route and verify authorization on every request.',
-      evidence: { path: input.unauthenticatedPath, status: unauth.status, responseBytes: unauth.bytes },
+      evidence: { path: redactedPath(input.unauthenticatedPath), status: unauth.status, responseBytes: unauth.bytes },
     });
   }
   if (owner.status < 200 || owner.status >= 300) {
@@ -67,7 +73,7 @@ export async function runReadOnlyApiAuthorizationChecks(input: {
       confidence: 'HIGH',
       description: 'The supplied owner test identity did not receive a successful response for its own resource. The test account, token, or path may be misconfigured.',
       recommendation: 'Verify the owner test identity and resource path before interpreting the cross-tenant result.',
-      evidence: { path: input.ownerResourcePath, status: owner.status },
+      evidence: { path: redactedPath(input.ownerResourcePath), status: owner.status },
     });
   }
   if (crossTenant.status >= 200 && crossTenant.status < 300) {
@@ -78,7 +84,7 @@ export async function runReadOnlyApiAuthorizationChecks(input: {
       confidence: 'HIGH',
       description: 'The supplied second-tenant test identity received a success status when requesting the first tenant\'s explicitly supplied synthetic resource path.',
       recommendation: 'Enforce object-level authorization on the server using the authenticated principal and resource tenant/owner relationship. Do not rely on opaque IDs.',
-      evidence: { path: input.crossTenantResourcePath, status: crossTenant.status, responseBytes: crossTenant.bytes },
+      evidence: { path: redactedPath(input.crossTenantResourcePath), status: crossTenant.status, responseBytes: crossTenant.bytes },
     });
   }
 
@@ -89,9 +95,9 @@ export async function runReadOnlyApiAuthorizationChecks(input: {
     testedParameters: 3,
     requestsSent: 3,
     tested: [
-      { check: 'unauthenticated', path: input.unauthenticatedPath, status: unauth.status },
-      { check: 'owner_access', path: input.ownerResourcePath, status: owner.status },
-      { check: 'cross_tenant_access', path: input.crossTenantResourcePath, status: crossTenant.status },
+      { check: 'unauthenticated', path: redactedPath(input.unauthenticatedPath), status: unauth.status },
+      { check: 'owner_access', path: redactedPath(input.ownerResourcePath), status: owner.status },
+      { check: 'cross_tenant_access', path: redactedPath(input.crossTenantResourcePath), status: crossTenant.status },
     ],
     findings,
   };
