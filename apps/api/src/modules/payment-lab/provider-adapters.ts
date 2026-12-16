@@ -46,7 +46,10 @@ export function createPayHereSandboxCheckout(input: { orderId: string; amountCen
   if (!cfg.PAYHERE_MERCHANT_ID || !cfg.PAYHERE_MERCHANT_SECRET || !cfg.PAYHERE_NOTIFY_URL) {
     throw new Error('Configure PayHere sandbox merchant ID, secret and public HTTPS notify URL');
   }
-  if (!cfg.PAYHERE_NOTIFY_URL.startsWith('https://')) throw new Error('PayHere notify URL must use HTTPS');
+  const notifyUrl = new URL(cfg.PAYHERE_NOTIFY_URL);
+  if (notifyUrl.protocol !== 'https:' || notifyUrl.hostname === 'localhost' || notifyUrl.hostname.endsWith('.localhost') || notifyUrl.search || notifyUrl.hash || !notifyUrl.pathname.endsWith('/api/v1/payment-lab/webhooks/payhere')) {
+    throw new Error('PAYHERE_NOTIFY_URL must be a public HTTPS URL ending in /api/v1/payment-lab/webhooks/payhere');
+  }
   const amount = (input.amountCents / 100).toFixed(2);
   const currency = input.currency.toUpperCase();
   const secretHash = md5(cfg.PAYHERE_MERCHANT_SECRET);
