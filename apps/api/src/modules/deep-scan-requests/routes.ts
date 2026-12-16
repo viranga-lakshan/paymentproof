@@ -2,6 +2,8 @@ import { prisma } from '@paymentproof/database';
 import { httpUrlSchema, z } from '@paymentproof/validation';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
+import ipaddr from 'ipaddr.js';
+import { normalizeHost } from '@paymentproof/security-utils';
 import { audit } from '../../lib/audit';
 import { tenant } from '../../lib/context';
 import { forbidden, notFound, unprocessable } from '../../lib/errors';
@@ -46,11 +48,15 @@ function hostOf(value: string) {
   if (url.username || url.password || (url.port && !['80', '443', '8080', '8443'].includes(url.port))) {
     throw unprocessable('INVALID_URL', 'URL credentials or non-standard ports are not accepted');
   }
-  return url.hostname.toLowerCase();
+  const host = normalizeHost(url.hostname);
+  if (ipaddr.isValid(host) || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || !host.includes('.')) {
+    throw unprocessable('NON_PUBLIC_DOMAIN', 'Deep scan requests require a public domain name');
+  }
+  return host;
 }
 function safeScope(scope: string[], host: string) {
   const normalized = [...new Set(scope.map((s) => s.toLowerCase().replace(/^\\*\\./, '')))];
-  if (normalized.some((s) => s !== host && !s.endsWith('.' + host) && !host.endsWith('.' + s))) {
+  if (normalized.some((s) => s !== host && !s.endsWith('.' + host))) {
     throw unprocessable('SCOPE_MISMATCH', 'Scope must be the submitted website host or a related subdomain');
   }
   return normalized;
