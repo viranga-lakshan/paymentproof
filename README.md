@@ -18,7 +18,7 @@ PaymentProof is a website security assessment platform for software development 
 | 1 | Monorepo, API, database, auth (sessions, MFA, lockout), organizations, RBAC, dashboard foundation | Existing foundation |
 | 2 | Targets, domain verification, authorization records, assessment scope & lifecycle | Existing foundation; manual website intake is separate |
 | 3 | Public website scanner (HTTP, TLS, headers, cookies, JS inventory, crawl, public API discovery) | Implemented passive baseline and PostgreSQL-backed leased deep-scan queue; dedicated worker deployment and operator retry controls remain outstanding |
-| 4 | Payment research lab (synthetic merchant, orders, webhook events, PP-001…PP-012) | Synthetic lab implemented; PP-010 and PP-011 remain skipped |
+| 4 | Payment research lab (synthetic merchant, orders, webhook events, PP-001…PP-012) | Synthetic lab implemented; PP-010/PP-011 deterministic policy simulations added (not live billing/configuration integrations) |
 | 5 | Payment security engine and provider adapters | Mock payment checks implemented and hardened; real Stripe/PayHere provider adapters are not implemented |
 | 6 | Evidence center, findings, risk scoring, PDF/JSON/CSV reports | Existing findings/evidence foundation; browser print is available; managed report generation and retest history remain outstanding |
 | 7 | Notifications, invitations, API keys, subscription plans | Existing schema/foundation; end-to-end workflows require further implementation |
