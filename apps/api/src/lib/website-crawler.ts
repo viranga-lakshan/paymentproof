@@ -811,18 +811,18 @@ function analyzeSourceContent(
   // reaches the sink at runtime.
   if (kind === 'javascript') {
     const sourcePatterns = [
-      /\\blocation\\.(?:search|hash)\\b/i,
-      /\\bnew\\s+URLSearchParams\\s*\\(/i,
-      /\\bdocument\\.referrer\\b/i,
-      /\\b(?:localStorage|sessionStorage)\\.getItem\\s*\\(/i,
-      /\\b(?:fetch|axios)\\s*\\(/i,
-      /\\bpostMessage\\b/i,
+      /\blocation\.(?:search|hash)\b/i,
+      /\bnew\s+URLSearchParams\s*\(/i,
+      /\bdocument\.referrer\b/i,
+      /\b(?:localStorage|sessionStorage)\.getItem\s*\(/i,
+      /\b(?:fetch|axios)\s*\(/i,
+      /\bpostMessage\b/i,
     ];
     const sinkPatterns = [
-      /\\.\\s*(?:innerHTML|outerHTML)\\s*(?:\\+?=|\\+=)/i,
-      /\\.\\s*insertAdjacentHTML\\s*\\(/i,
-      /\\bdocument\\.write(?:ln)?\\s*\\(/i,
-      /\\b(?:eval|new\\s+Function)\\s*\\(/i,
+      /\.\s*(?:innerHTML|outerHTML)\s*(?:\+?=|\+=)/i,
+      /\.\s*insertAdjacentHTML\s*\(/i,
+      /\bdocument\.write(?:ln)?\s*\(/i,
+      /\b(?:eval|new\s+Function)\s*\(/i,
     ];
     const matchedSources = sourcePatterns.filter((pattern) => pattern.test(content)).length;
     const matchedDangerousSinks = sinkPatterns.filter((pattern) => pattern.test(content)).length;
