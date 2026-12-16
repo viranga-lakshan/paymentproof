@@ -154,7 +154,34 @@ export function headersModule(headers: Record<string, string | string[]>): ScanM
       findings.push({ code: check.code, title: check.title, severity: check.severity, confidence: 'observed', description: `The response did not include the "${check.header}" header.`, recommendation: check.recommendation });
     }
   }
-  const frameProtected = lower.has('x-frame-options') || /frame-ancestors/i.test(String(lower.get('content-security-policy') ?? ''));
+  const csp = String(lower.get('content-security-policy') ?? '');
+  const scriptDirective = csp.split(';').map((part) => part.trim()).find((part) => /^script-src(?:\\s|$)/i.test(part))
+    ?? csp.split(';').map((part) => part.trim()).find((part) => /^default-src(?:\\s|$)/i.test(part))
+    ?? '';
+  if (/'unsafe-eval'/i.test(scriptDirective)) {
+    findings.push({
+      code: 'CSP_UNSAFE_EVAL',
+      title: 'Content Security Policy permits unsafe-eval',
+      severity: 'MEDIUM',
+      confidence: 'observed',
+      description: 'The effective script policy includes unsafe-eval, allowing JavaScript evaluation primitives that weaken CSP protection against script injection.',
+      recommendation: 'Remove unsafe-eval and refactor dependencies that require eval(), new Function(), or string-based timers. Validate the change in report-only mode first.',
+      evidence: { directive: scriptDirective.slice(0, 300) },
+    });
+  }
+  const hasNonceOrHash = /'nonce-[^']+'|'sha(?:256|384|512)-[^']+'/i.test(scriptDirective);
+  if (/'unsafe-inline'/i.test(scriptDirective) && !hasNonceOrHash) {
+    findings.push({
+      code: 'CSP_UNSAFE_INLINE_SCRIPT',
+      title: 'Content Security Policy permits inline scripts',
+      severity: 'MEDIUM',
+      confidence: 'observed',
+      description: 'The effective script policy includes unsafe-inline without a nonce or hash source. This reduces CSP protection against injected inline scripts.',
+      recommendation: 'Replace inline script allowances with per-response nonces or hashes and remove unsafe-inline after validating the policy.',
+      evidence: { directive: scriptDirective.slice(0, 300) },
+    });
+  }
+  const frameProtected = lower.has('x-frame-options') || /frame-ancestors/i.test(csp);
   if (!frameProtected) {
     findings.push({
       code: 'MISSING_FRAME_PROTECTION',
@@ -165,11 +192,24 @@ export function headersModule(headers: Record<string, string | string[]>): ScanM
       recommendation: "Send \"X-Frame-Options: DENY\" or a CSP with frame-ancestors restricting who may embed the page.",
     });
   }
+  const corsOrigin = lower.get('access-control-allow-origin');
+  const corsCredentials = String(lower.get('access-control-allow-credentials') ?? '').toLowerCase() === 'true';
+  if (String(corsOrigin ?? '').trim() === '*' && corsCredentials) {
+    findings.push({
+      code: 'CORS_WILDCARD_WITH_CREDENTIALS',
+      title: 'CORS wildcard is combined with credential allowance',
+      severity: 'LOW',
+      confidence: 'observed',
+      description: 'The response advertises Access-Control-Allow-Origin: * together with Access-Control-Allow-Credentials: true. Browsers reject credentialed wildcard CORS responses, so this is a configuration inconsistency rather than proof of cross-origin data exposure.',
+      recommendation: 'If credentialed cross-origin access is required, allow only explicit trusted origins and validate the Origin server-side. Otherwise remove Access-Control-Allow-Credentials.',
+      evidence: { allowOrigin: '*', allowCredentials: true },
+    });
+  }
   return {
     module: 'headers',
     summary: `${findings.length} header issue(s) found`,
     findings,
-    data: { present: Object.fromEntries([...lower.entries()].filter(([k]) => HEADER_CHECKS.some((c) => c.header === k) || k === 'x-frame-options')) },
+    data: { present: Object.fromEntries([...lower.entries()].filter(([k]) => HEADER_CHECKS.some((c) => c.header === k) || ['x-frame-options', 'content-security-policy', 'access-control-allow-origin', 'access-control-allow-credentials'].includes(k))) },
   };
 }
 
