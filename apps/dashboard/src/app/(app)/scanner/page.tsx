@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Globe, Search } from 'lucide-react';
+import { Globe, Printer, Search } from 'lucide-react';
 import * as React from 'react';
 import { CrawlReportViewer, SeverityBadge } from '@/components/scans/crawl-report-viewer';
 import { Badge } from '@/components/ui/badge';
@@ -191,11 +191,16 @@ export default function WebsiteScannerPage() {
                       <CardTitle>{activeScan.host}</CardTitle>
                       <CardDescription className="font-mono text-xs">{activeScan.url}</CardDescription>
                     </div>
-                    {activeScan.overallRiskScore !== null && (
-                      <Badge tone={activeScan.overallRiskScore >= 75 ? 'ok' : activeScan.overallRiskScore >= 45 ? 'warn' : 'danger'}>
-                        Posture score: {activeScan.overallRiskScore} / 100
-                      </Badge>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {activeScan.overallRiskScore !== null && (
+                        <Badge tone={activeScan.overallRiskScore >= 75 ? 'ok' : activeScan.overallRiskScore >= 45 ? 'warn' : 'danger'}>
+                          Posture score: {activeScan.overallRiskScore} / 100
+                        </Badge>
+                      )}
+                      <Button size="sm" variant="secondary" onClick={() => window.print()} className="print:hidden">
+                        <Printer /> Export / Print
+                      </Button>
+                    </div>
                   </div>
                 </CardHeader>
                 {otherModules.length > 0 && (
@@ -231,6 +236,33 @@ export default function WebsiteScannerPage() {
                 )}
               </Card>
 
+              <Card className="print:break-inside-auto">
+                <CardHeader>
+                  <CardTitle>Security findings</CardTitle>
+                  <CardDescription>
+                    {otherModules.reduce((sum, module) => sum + module.findings.length, 0)} observed finding(s). Indicators from public content require manual validation and do not prove backend exploitability.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {otherModules.flatMap((module) => module.findings.map((finding, index) => ({ module: module.module, finding, key: module.module + finding.code + index }))).length === 0 ? (
+                    <p className="text-sm text-muted">No findings were recorded by the enabled public-observation modules.</p>
+                  ) : otherModules.flatMap((module) => module.findings.map((finding, index) => ({ module: module.module, finding, key: module.module + finding.code + index }))).map(({ module, finding, key }) => (
+                    <article key={key} className="break-inside-avoid border-b border-border pb-3 last:border-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <SeverityBadge severity={finding.severity} />
+                        <span className="text-sm font-semibold text-fg">{finding.title}</span>
+                        <span className="text-[11px] uppercase text-faint">{module.replaceAll('_', ' ')}</span>
+                      </div>
+                      <p className="mt-2 text-sm text-muted">{finding.description}</p>
+                      <p className="mt-2 text-sm"><strong>Recommended remediation:</strong> {finding.recommendation}</p>
+                      {finding.evidence && <details className="mt-2 print:open">
+                        <summary className="cursor-pointer text-xs text-muted">Evidence metadata</summary>
+                        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-[11px] text-faint">{JSON.stringify(finding.evidence, null, 2)}</pre>
+                      </details>}
+                    </article>
+                  ))}
+                </CardContent>
+              </Card>
               {crawlReport && crawlReport.pages ? <CrawlReportViewer report={crawlReport} /> : null}
             </>
           )}
