@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { audit } from '../../lib/audit';
 import { logger } from '../../lib/logger';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
+import { runSafeReflectedXssAssessment } from './xss-reflection';
 
 type ClaimedJob = { id: string; requestId: string; organizationId: string; leaseToken: string };
 type ApprovedRequest = {
@@ -83,15 +84,28 @@ export function startDeepScanWorker(): () => Promise<void> {
           request.status !== 'APPROVED' ||
           !request.expiresAt ||
           request.expiresAt <= new Date() ||
-          !request.approvedModules?.includes('SQL_INJECTION_SAFE')
+          !request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE'].includes(module))
         ) {
           throw new Error('The authorization approval is missing, expired, revoked, or does not include SQL_INJECTION_SAFE');
         }
 
-        const results = await runSafeSqlInjectionAssessment(
-          request.websiteUrl,
-          request.approvedScope ?? [request.websiteHost],
-        );
+        const approvedScope = request.approvedScope ?? [request.websiteHost];
+        const moduleResults = [];
+        if (request.approvedModules.includes('SQL_INJECTION_SAFE')) {
+          moduleResults.push(await runSafeSqlInjectionAssessment(request.websiteUrl, approvedScope));
+        }
+        if (request.approvedModules.includes('XSS_REFLECTION_SAFE')) {
+          moduleResults.push(await runSafeReflectedXssAssessment(request.websiteUrl, approvedScope));
+        }
+        const results = {
+          module: 'deep_security_assessment',
+          summary: moduleResults.map((result) => result.summary).join('; '),
+          scopeNote: moduleResults.map((result) => result.scopeNote).join(' '),
+          testedParameters: moduleResults.reduce((sum, result) => sum + result.testedParameters, 0),
+          requestsSent: moduleResults.reduce((sum, result) => sum + result.requestsSent, 0),
+          tested: moduleResults.flatMap((result) => result.tested),
+          findings: moduleResults.flatMap((result) => result.findings),
+        };
         const completed = await prisma.$executeRawUnsafe(
           `UPDATE "DeepScanRun"
            SET "status" = 'COMPLETED', "results" = $1::jsonb,
