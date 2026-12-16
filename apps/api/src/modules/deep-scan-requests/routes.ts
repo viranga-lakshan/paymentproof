@@ -1,0 +1,129 @@
+import { prisma } from '@paymentproof/database';
+import { httpUrlSchema, z } from '@paymentproof/validation';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { audit } from '../../lib/audit';
+import { tenant } from '../../lib/context';
+import { forbidden, notFound, unprocessable } from '../../lib/errors';
+import { parse } from '../../lib/validate';
+import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
+
+export const deepScanRequestsRouter = Router();
+const modules = ['SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL'] as const;
+const requestSchema = z.object({
+  companyName: z.string().trim().min(2).max(200),
+  contactName: z.string().trim().min(2).max(150),
+  contactEmail: z.email().trim().toLowerCase().max(254),
+  websiteUrl: httpUrlSchema,
+  requestedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
+  requestedModules: z.array(z.enum(modules)).min(1).max(modules.length),
+  documentEmailSent: z.literal(true, { error: 'Send the company authorization documents to the review team before submitting.' }),
+  documentReference: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(4000).optional(),
+});
+const approvalSchema = z.object({
+  documentsReceived: z.literal(true),
+  approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
+  approvedModules: z.array(z.enum(modules)).min(1).max(modules.length),
+  reviewNotes: z.string().trim().min(5).max(4000),
+  validityDays: z.number().int().min(1).max(30).default(7),
+});
+type DeepScanRequestRow = {
+  id: string; organizationId: string; companyName: string; contactName?: string; contactEmail?: string;
+  websiteUrl: string; websiteHost: string; requestedScope: string[]; requestedModules: string[];
+  documentEmailSent: boolean; documentReference: string | null; documentsReceived: boolean;
+  reviewNotes: string | null; status: string; approvedScope: string[] | null; approvedModules: string[] | null;
+  approvedAt: Date | null; expiresAt: Date | null; createdAt: Date; organizationName?: string;
+};
+
+function requirePlatformAdmin(req: Request, _res: Response, next: NextFunction) {
+  if (req.ctx.user?.platformRole !== 'SUPER_ADMIN') return next(forbidden('Platform administrator access required', 'PLATFORM_ADMIN_REQUIRED'));
+  next();
+}
+function hostOf(value: string) {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw unprocessable('INVALID_URL', 'Only HTTP and HTTPS websites are accepted');
+  if (url.username || url.password || (url.port && !['80', '443', '8080', '8443'].includes(url.port))) {
+    throw unprocessable('INVALID_URL', 'URL credentials or non-standard ports are not accepted');
+  }
+  return url.hostname.toLowerCase();
+}
+function safeScope(scope: string[], host: string) {
+  const normalized = [...new Set(scope.map((s) => s.toLowerCase().replace(/^\\*\\./, '')))];
+  if (normalized.some((s) => s !== host && !s.endsWith('.' + host) && !host.endsWith('.' + s))) {
+    throw unprocessable('SCOPE_MISMATCH', 'Scope must be the submitted website host or a related subdomain');
+  }
+  return normalized;
+}
+function platformUser(req: Request) {
+  if (!req.ctx.user) throw forbidden('Authentication required');
+  return req.ctx.user;
+}
+
+deepScanRequestsRouter.post('/', requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
+  const { user, org } = tenant(req);
+  const input = parse(requestSchema, req.body);
+  const websiteHost = hostOf(input.websiteUrl);
+  const requestedScope = safeScope(input.requestedScope, websiteHost);
+  const id = randomUUID();
+  const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference","reviewNotes") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11,$12) RETURNING *',
+    id, org.id, user.id, input.companyName, input.contactName, input.contactEmail, input.websiteUrl, websiteHost,
+    JSON.stringify(requestedScope), JSON.stringify(input.requestedModules), input.documentReference ?? null, input.notes ?? null,
+  );
+  await audit(req, { action: 'deepscan.requested', entityType: 'DeepScanRequest', entityId: id, metadata: { websiteHost, requestedModules: input.requestedModules } });
+  res.status(201).json({ request: rows[0] });
+});
+
+deepScanRequestsRouter.get('/', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'SELECT * FROM "DeepScanRequest" WHERE "organizationId"=$1::uuid ORDER BY "createdAt" DESC LIMIT 100', org.id,
+  );
+  res.json({ items: rows });
+});
+
+deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async (_req, res) => {
+  const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'SELECT d.*,o."name" AS "organizationName" FROM "DeepScanRequest" d JOIN "Organization" o ON o."id"=d."organizationId" ORDER BY CASE WHEN d."status"=\'PENDING_REVIEW\' THEN 0 ELSE 1 END,d."createdAt" DESC LIMIT 200',
+  );
+  res.json({ items: rows });
+});
+
+deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const user = platformUser(req);
+  const input = parse(approvalSchema, req.body);
+  const current = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid LIMIT 1', req.params.id,
+  );
+  const request = current[0];
+  if (!request) throw notFound('Deep scan request');
+  if (request.status !== 'PENDING_REVIEW') throw unprocessable('INVALID_STATE', 'Only pending requests can be approved');
+  if (!input.documentsReceived || !request.documentEmailSent) throw unprocessable('DOCUMENTS_REQUIRED', 'Confirm receipt and manual review of the company documents');
+  const approvedScope = safeScope(input.approvedScope, request.websiteHost);
+  if (!approvedScope.includes(request.websiteHost)) throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the submitted website host');
+  const approvedModules = [...new Set(input.approvedModules)];
+  if (approvedModules.some((m) => !request.requestedModules.includes(m))) throw unprocessable('MODULE_SCOPE_MISMATCH', 'Only requested modules can be approved');
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
+  const updated = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'UPDATE "DeepScanRequest" SET "status"=\'APPROVED\',"documentsReceived"=TRUE,"approvedScope"=$1::jsonb,"approvedModules"=$2::jsonb,"reviewNotes"=$3,"approvedById"=$4::uuid,"approvedAt"=$5,"expiresAt"=$6,"updatedAt"=$5 WHERE "id"=$7::uuid AND "status"=\'PENDING_REVIEW\' RETURNING *',
+    JSON.stringify(approvedScope), JSON.stringify(approvedModules), input.reviewNotes, user.id, now, expiresAt, request.id,
+  );
+  if (!updated[0]) throw unprocessable('INVALID_STATE', 'Request changed during review; reload and try again');
+  await audit(req, { action: 'deepscan.approved', entityType: 'DeepScanRequest', entityId: request.id, organizationId: request.organizationId, metadata: { approvedScope, approvedModules, expiresAt } });
+  res.json({ request: updated[0] });
+});
+
+deepScanRequestsRouter.post('/admin/:id/reject', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const user = platformUser(req);
+  const input = z.object({ reviewNotes: z.string().trim().min(5).max(4000) }).parse(req.body);
+  const now = new Date();
+  const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'UPDATE "DeepScanRequest" SET "status"=\'REJECTED\',"reviewNotes"=$1,"approvedById"=$2::uuid,"rejectedAt"=$3,"updatedAt"=$3 WHERE "id"=$4::uuid AND "status"=\'PENDING_REVIEW\' RETURNING *',
+    input.reviewNotes, user.id, now, req.params.id,
+  );
+  if (!rows[0]) throw notFound('Pending deep scan request');
+  await audit(req, { action: 'deepscan.rejected', entityType: 'DeepScanRequest', entityId: rows[0].id, organizationId: rows[0].organizationId, metadata: { reviewNotes: input.reviewNotes } });
+  res.json({ request: rows[0] });
+});
