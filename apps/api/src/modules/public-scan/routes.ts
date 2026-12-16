@@ -33,6 +33,19 @@ function serialize(s: Prisma.PublicScanGetPayload<object>) {
   };
 }
 
+publicScanRouter.get('/approved-sites', requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const requests = await prisma.deepScanRequest.findMany({
+    where: { organizationId: org.id, status: 'APPROVED', expiresAt: { gt: new Date() } },
+    orderBy: { approvedAt: 'desc' },
+    take: 100,
+  });
+  const items = requests
+    .filter((item) => Array.isArray(item.approvedModules) && (item.approvedModules as string[]).includes('PASSIVE_WEBSITE_SCAN'))
+    .map((item) => ({ requestId: item.id, companyName: item.companyName, websiteUrl: item.websiteUrl, websiteHost: item.websiteHost, expiresAt: item.expiresAt }));
+  res.json({ items });
+});
+
 publicScanRouter.get('/', requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
   const q = parse(paginationSchema, req.query);
@@ -58,21 +71,37 @@ publicScanRouter.get('/:id', requirePermission('publicscan.view'), async (req, r
  * permissions, rate limits, and SSRF protections still apply. The scanner is
  * read-only; see engine.ts for the exact observation boundary.
  */
+/**
+ * Run a passive assessment only for a website that a platform administrator
+ * has added and approved after reviewing the emailed authorization document.
+ * The caller supplies a request ID, never an arbitrary URL.
+ */
 publicScanRouter.post('/', publicScanLimiter, requirePermission('publicscan.create'), async (req, res) => {
   const { user, org } = tenant(req);
   const input = parse(createPublicScanSchema, req.body);
+  const authorization = await prisma.deepScanRequest.findFirst({
+    where: { id: input.requestId, organizationId: org.id, status: 'APPROVED', expiresAt: { gt: new Date() } },
+  });
+  if (!authorization || !Array.isArray(authorization.approvedModules) || !(authorization.approvedModules as string[]).includes('PASSIVE_WEBSITE_SCAN')) {
+    throw unprocessable('PASSIVE_SCAN_NOT_APPROVED', 'This website does not have an active administrator-approved passive scan authorization');
+  }
 
-  const url = new URL(input.url);
+  const url = new URL(authorization.websiteUrl);
   let host: string;
   try {
     host = normalizeHost(url.hostname);
   } catch {
-    throw unprocessable('INVALID_HOST', 'The website host name is not valid');
+    throw unprocessable('INVALID_HOST', 'The approved website host name is not valid');
   }
-  // Local-lab exception is for development fixtures only. Public company
-  // websites need no target registration or website-owner verification.
+  if (host !== authorization.websiteHost) {
+    throw unprocessable('APPROVED_HOST_MISMATCH', 'The approved website host no longer matches the stored website URL');
+  }
+  const approvedScope = Array.isArray(authorization.approvedScope) ? authorization.approvedScope as string[] : [];
+  const inScope = approvedScope.some((pattern) => pattern === host || (pattern.startsWith('*.') && host.endsWith(pattern.slice(1))));
+  if (!inScope) throw unprocessable('PASSIVE_SCAN_SCOPE_MISMATCH', 'The website host is outside the administrator-approved scope');
+
   if (!isLabHostAllowed(host)) {
-    if (ipaddr.isValid(host)) throw unprocessable('IP_TARGET_NOT_ALLOWED', 'Enter a domain name, not an IP address');
+    if (ipaddr.isValid(host)) throw unprocessable('IP_TARGET_NOT_ALLOWED', 'Approved public scans require a domain name');
     if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || !host.includes('.')) {
       throw unprocessable('NON_PUBLIC_DOMAIN', 'The public scanner only accepts public domain names');
     }
@@ -86,13 +115,8 @@ publicScanRouter.post('/', publicScanLimiter, requirePermission('publicscan.crea
   const scan = await prisma.publicScan.create({
     data: { organizationId: org.id, createdById: user.id, url: url.toString(), host, status: 'RUNNING', modules: [] },
   });
-  await audit(req, { action: 'publicscan.started', entityType: 'PublicScan', entityId: scan.id, metadata: { url: url.toString(), host } });
+  await audit(req, { action: 'publicscan.started', entityType: 'PublicScan', entityId: scan.id, metadata: { url: url.toString(), host, authorizationRequestId: authorization.id } });
 
-  // Fire-and-forget: a full crawl can take well over a minute, so the request
-  // returns immediately with the RUNNING row and the dashboard polls GET /:id
-  // for completion (same pattern as assessments/engine.ts's deep-scan runner).
-  // Holding the HTTP connection open for the whole crawl is what previously
-  // caused the client-side request to be aborted/timed out mid-scan.
   runScanInBackground(req, scan.id, url.toString(), input.maxPages, input.maxDepth).catch((err) =>
     logger.error({ err, scanId: scan.id }, 'public scan execution failed'),
   );
