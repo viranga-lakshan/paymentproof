@@ -74,6 +74,8 @@ export async function runDatabaseMetadataReview(connectionString: string) {
       settings: result.settings,
       findings,
     };
+  } catch {
+    throw new Error('Database metadata review could not connect or complete its read-only catalog queries. Verify the allowlisted host:port, TLS settings and dedicated read-only role.');
   } finally {
     await client.$disconnect();
   }
