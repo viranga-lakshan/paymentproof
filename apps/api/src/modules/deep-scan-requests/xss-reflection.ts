@@ -48,7 +48,7 @@ export async function runSafeReflectedXssAssessment(targetUrl: string, approvedS
   if (seedUrl.searchParams.size) candidates.set(seedUrl.toString(), seedUrl);
 
   const html = seed.body.toString('utf8');
-  for (const match of html.matchAll(/(?:href|action)\\s*=\\s*["']([^"'#]+)["']/gi)) {
+  for (const match of html.matchAll(/(?:href|action)\s*=\s*["']([^"'#]+)["']/gi)) {
     if (candidates.size >= MAX_CANDIDATES * 2) break;
     try {
       const url = new URL(match[1]!, seedUrl);
@@ -80,7 +80,7 @@ export async function runSafeReflectedXssAssessment(targetUrl: string, approvedS
         });
         requestsSent += 1;
         const contentType = response.headers['content-type'] ?? '';
-        if (!/text\\/html/i.test(contentType)) {
+        if (!/text\/html/i.test(contentType)) {
           tested.push({ url: safeUrl, parameter, result: 'Non-HTML response; reflection context not evaluated', status: response.status });
           continue;
         }
