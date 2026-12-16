@@ -171,6 +171,9 @@ export default function DeepScanAccessPage() {
                             </div>
                             <div className="flex items-center gap-2">
                               <Badge tone={statusTone(run.status)}>{run.status}</Badge>
+                              {run.status === 'COMPLETED' && (
+                                <a className="text-xs font-medium text-primary underline underline-offset-4" href={`/api/v1/deep-scan-requests/runs/${run.id}/report.pdf`}>Download PDF</a>
+                              )}
                               {run.status === 'COMPLETED' && !activeRun && canRunAssessment && (
                                 <Button size="sm" variant="secondary" loading={retestRun.isPending && retestRun.variables === run.id} disabled={retestRun.isPending} onClick={() => retestRun.mutate(run.id)}>Retest</Button>
                               )}
