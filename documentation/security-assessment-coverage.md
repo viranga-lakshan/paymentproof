@@ -77,12 +77,12 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 | Mock payment processing concurrency | Secure mock path uses a single database transaction, atomic PENDING-to-PAID update, unique event id and unique merchant transaction constraints | Applies only to synthetic PaymentProof lab records; not a real provider adapter |
 | Webhook signature/replay and fulfilment tests | Must remain in mock/provider sandbox |
 | Browser print-to-PDF | Implemented |
-| Managed PDF generation, signed immutable snapshots and retest workflow | Not implemented; browser print remains the only PDF export path |
+| Managed PDF generation, signed immutable snapshots | Not implemented; browser print remains the only PDF export path |\n| Deep-scan retest lineage | Basic retest queueing and parent-run history implemented; automated finding-delta comparison and retest PDF are outstanding |
 
 Never report an unimplemented module as passed. Reports must distinguish **observed**, **suspected**, **not tested**, and **not applicable**.
 
 
-The organization dashboard now exposes approved deep-assessment requests, allows a member with the scan-create permission to enqueue separately approved SQL injection and/or safe reflected-input modules, polls queued/running jobs, and displays stored findings and evidence metadata. The client dashboard still cannot submit arbitrary URLs or change the approved scope.
+The organization dashboard now exposes approved deep-assessment requests, allows a member with the scan-create permission to enqueue separately approved SQL injection and/or safe reflected-input modules, polls queued/running jobs, and displays stored findings and evidence metadata. Completed runs can be retested while the original authorization remains active; each retest stores a parent-run reference so the history can be traced. A normalized before/after finding-delta view is not yet implemented. The client dashboard still cannot submit arbitrary URLs or change the approved scope.
 
 ## Deep-scan job execution
 
