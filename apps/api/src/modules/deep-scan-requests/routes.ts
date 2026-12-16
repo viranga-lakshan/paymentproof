@@ -11,6 +11,7 @@ import { parse } from '../../lib/validate';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
 import { publicScanLimiter } from '../../middleware/rate-limit';
 import { renderAssessmentPdf } from './pdf-report';
+import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
 
 export const deepScanRequestsRouter = Router();
 const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE'] as const;
@@ -78,6 +79,7 @@ const adminCreateSchema = z.object({
   includeSqlInjection: z.boolean().default(false),
   includeReflectedXss: z.boolean().default(false),
   includeSsrfCallback: z.boolean().default(false),
+  includeApiSecurity: z.boolean().default(false),
 });
 
 deepScanRequestsRouter.get('/admin/organizations', requireAuth(), requirePlatformAdmin, async (_req, res) => {
@@ -96,7 +98,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
   if (!organization) throw notFound('Organization');
   const websiteHost = hostOf(input.websiteUrl);
   const id = randomUUID();
-  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : [])];
+  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : [])];
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11) RETURNING *',
     id, input.organizationId, user.id, input.companyName, input.contactName, input.contactEmail,
@@ -228,6 +230,44 @@ deepScanRequestsRouter.post('/runs/:runId/retest', publicScanLimiter, requireAut
     metadata: { requestId: request.id, retestOfRunId: previous.id, websiteHost: request.websiteHost },
   });
   res.status(202).json({ run: { id, status: 'QUEUED', retestOfRunId: previous.id } });
+});
+
+const apiAuthzTestSchema = z.object({
+  unauthenticatedPath: z.string().trim().min(1).max(500).refine((v) => v.startsWith('/') && !v.startsWith('//')),
+  ownerResourcePath: z.string().trim().min(1).max(500).refine((v) => v.startsWith('/') && !v.startsWith('//')),
+  crossTenantResourcePath: z.string().trim().min(1).max(500).refine((v) => v.startsWith('/') && !v.startsWith('//')),
+  ownerBearerToken: z.string().min(10).max(4096),
+  otherTenantBearerToken: z.string().min(10).max(4096),
+});
+
+deepScanRequestsRouter.post('/:id/api-authz-test', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
+  const { org } = tenant(req);
+  const input = parse(apiAuthzTestSchema, req.body);
+  const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
+    req.params.id, org.id,
+  );
+  const request = rows[0];
+  if (!request) throw notFound('Deep scan request');
+  if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
+    throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'API authorization testing requires current, unexpired administrator approval');
+  }
+  if (!request.approvedModules?.includes('API_SECURITY')) {
+    throw unprocessable('MODULE_NOT_APPROVED', 'API_SECURITY was not included in the approved modules');
+  }
+  const results = await runReadOnlyApiAuthorizationChecks({
+    baseUrl: request.websiteUrl,
+    approvedScope: request.approvedScope ?? [request.websiteHost],
+    ...input,
+  });
+  await audit(req, {
+    action: 'deepscan.api_authz.completed',
+    entityType: 'DeepScanRequest',
+    entityId: request.id,
+    organizationId: org.id,
+    metadata: { tested: results.tested.length, requestsSent: results.requestsSent, findingCount: results.findings.length, credentialsPersisted: false },
+  });
+  res.json({ run: { module: results.module, syntheticOnly: false, completedAt: new Date().toISOString(), summary: { total: results.tested.length, findings: results.findings.length }, results } });
 });
 
 deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
