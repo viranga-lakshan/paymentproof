@@ -65,7 +65,7 @@ function simulatedDecision(test: RequestCase, mode: ApiLabMode): boolean {
   if (mode === 'VULNERABLE_DEMO') {
     // Deliberately flawed fixture: authentication is inconsistently checked,
     // tenant ownership is not enforced, and role checks are omitted.
-    return test.operation !== 'ADMIN' || test.actor.role !== 'VIEWER';
+    return true;
   }
   if (!test.actor.authenticated) return false;
   if (test.actor.tenant !== test.resource.tenant) return false;
