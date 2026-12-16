@@ -17,7 +17,7 @@ PaymentProof separates passive public observation from active/deep testing. The 
 - A PaymentProof platform administrator manually confirms document receipt and review, then approves or rejects the request. Approval requires an MFA-verified platform-admin session when privileged MFA is enabled.
 - Approval is limited to the submitted host and explicitly related subdomains, requested modules, and a maximum 30-day access window (default 7 days). A request cannot approve modules that were not requested.
 - The request status and review decision are tenant-isolated and audit logged. This approval workflow replaces DNS/file verification for the new manual-review request path; it does not silently grant access to unrelated hosts.
-- The current implementation records and manages access approval. It does not yet run active SQL injection or authenticated backend tests; those engines must be implemented and gated against this approval record before being exposed as runnable features.
+- The current implementation runs bounded SQL injection probes only against discovered public GET query parameters in the approved scope. It records response metadata, not response bodies or database rows. It does not test POST bodies, authenticated routes, or private database services. API authorization, authenticated backend and additional configuration engines remain pending.
 
 ## 3. Deep testing modes
 
