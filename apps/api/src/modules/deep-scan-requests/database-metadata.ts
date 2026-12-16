@@ -1,0 +1,74 @@
+import { PrismaClient } from '@paymentproof/database';
+import { config } from '../../config/env';
+
+function connectionHost(connectionString: string): { host: string; protocol: string; sslmode: string | null } {
+  const url = new URL(connectionString);
+  return { host: url.hostname.toLowerCase(), protocol: url.protocol, sslmode: url.searchParams.get('sslmode') };
+}
+
+/**
+ * Reads PostgreSQL catalog metadata only. The connection must be supplied by
+ * the organization owner, encrypted at rest, use TLS and target an operator
+ * allow-listed host. Every query runs in a read-only transaction.
+ */
+export async function runDatabaseMetadataReview(connectionString: string) {
+  const cfg = config();
+  const parsed = connectionHost(connectionString);
+  if (parsed.protocol !== 'postgresql:' && parsed.protocol !== 'postgres:') throw new Error('Only PostgreSQL connection strings are supported');
+  if (!parsed.host || !cfg.DB_METADATA_ALLOWED_HOSTS.includes(parsed.host)) {
+    throw new Error('Database host is not in DB_METADATA_ALLOWED_HOSTS');
+  }
+  if (parsed.sslmode !== 'require' && parsed.sslmode !== 'verify-ca' && parsed.sslmode !== 'verify-full') {
+    throw new Error('Database connection must explicitly require TLS using sslmode=require or stronger');
+  }
+
+  const client = new PrismaClient({ datasources: { db: { url: connectionString } } });
+  try {
+    await client.$connect();
+    const result = await client.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+      const identity = await tx.$queryRawUnsafe<Array<{ database: string; username: string; server_version: string }>>(
+        'SELECT current_database() AS database, current_user AS username, current_setting(\'server_version\') AS server_version',
+      );
+      const roles = await tx.$queryRawUnsafe<Array<{ rolname: string; rolsuper: boolean; rolcreatedb: boolean; rolcreaterole: boolean; rolreplication: boolean; rolbypassrls: boolean }>>(
+        'SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls FROM pg_catalog.pg_roles WHERE rolcanlogin = TRUE ORDER BY rolname LIMIT 200',
+      );
+      const rls = await tx.$queryRawUnsafe<Array<{ schemaname: string; tablename: string; rowsecurity: boolean; force_row_security: boolean }>>(
+        'SELECT n.nspname AS schemaname, c.relname AS tablename, c.relrowsecurity AS rowsecurity, c.relforcerowsecurity AS force_row_security FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN (\'r\',\'p\') AND n.nspname NOT IN (\'pg_catalog\',\'information_schema\') ORDER BY n.nspname,c.relname LIMIT 500',
+      );
+      const extensions = await tx.$queryRawUnsafe<Array<{ name: string; version: string }>>(
+        'SELECT extname AS name, extversion AS version FROM pg_catalog.pg_extension ORDER BY extname',
+      );
+      const settings = await tx.$queryRawUnsafe<Array<{ name: string; setting: string }>>(
+        'SELECT name, setting FROM pg_catalog.pg_settings WHERE name IN (\'ssl\',\'password_encryption\',\'log_connections\',\'log_disconnections\',\'log_statement\',\'row_security\')',
+      );
+      return { identity: identity[0] ?? null, roles, rls, extensions, settings };
+    }, { timeout: 15000 });
+    const findings: Array<{ code: string; severity: 'HIGH' | 'MEDIUM' | 'LOW'; title: string; description: string; recommendation: string }> = [];
+    for (const role of result.roles) {
+      if (role.rolsuper) findings.push({ code: 'DB_LOGIN_SUPERUSER', severity: 'HIGH', title: 'Login role has superuser privileges', description: `Login role "${role.rolname}" has PostgreSQL superuser privileges.`, recommendation: 'Use a dedicated least-privilege application role; reserve superuser for controlled administration.' });
+      if (role.rolcreatedb || role.rolcreaterole || role.rolreplication || role.rolbypassrls) findings.push({ code: 'DB_LOGIN_ELEVATED_PRIVILEGE', severity: 'MEDIUM', title: 'Login role has elevated database privileges', description: `Login role "${role.rolname}" has database administration or row-security bypass privileges.`, recommendation: 'Remove unnecessary CREATEDB, CREATEROLE, REPLICATION and BYPASSRLS privileges.' });
+    }
+    for (const table of result.rls) {
+      if (!table.rowsecurity && !['public'].includes(table.schemaname)) continue;
+      if (!table.rowsecurity) findings.push({ code: 'DB_TABLE_RLS_DISABLED', severity: 'LOW', title: 'Row-level security is not enabled on a table', description: `Table "${table.schemaname}.${table.tablename}" does not have row-level security enabled. This is only a review indicator; RLS is not required for every table.`, recommendation: 'For tables that store tenant-separated data, consider RLS policies and verify them with the application role.' });
+    }
+    const ssl = result.settings.find((item) => item.name === 'ssl');
+    if (ssl?.setting === 'off') findings.push({ code: 'DB_SSL_DISABLED', severity: 'HIGH', title: 'PostgreSQL server SSL is disabled', description: 'The server reports ssl=off.', recommendation: 'Enable TLS on PostgreSQL and require encrypted client connections.' });
+    const password = result.settings.find((item) => item.name === 'password_encryption');
+    if (password?.setting && password.setting !== 'scram-sha-256') findings.push({ code: 'DB_PASSWORD_ENCRYPTION_WEAK', severity: 'MEDIUM', title: 'Password encryption setting is not SCRAM-SHA-256', description: `password_encryption is set to "${password.setting}".`, recommendation: 'Prefer scram-sha-256 for newly set PostgreSQL passwords and rotate legacy credentials.' });
+    return {
+      module: 'database_metadata_readonly',
+      summary: `Read-only PostgreSQL metadata review completed; ${findings.length} configuration indicator(s) observed.`,
+      scopeNote: 'Only PostgreSQL system catalogs and settings were queried in a read-only transaction. No application table rows, customer records or secrets were read.',
+      database: result.identity,
+      roleCount: result.roles.length,
+      tableCount: result.rls.length,
+      extensionCount: result.extensions.length,
+      settings: result.settings,
+      findings,
+    };
+  } finally {
+    await client.$disconnect();
+  }
+}
