@@ -22,9 +22,10 @@ type ApprovedRequest = {
  * reclaimed after a process crash. The scan itself remains bounded and
  * non-destructive, and the request's approval is re-checked at execution time.
  */
-export function startDeepScanWorker(): () => void {
+export function startDeepScanWorker(): () => Promise<void> {
   let stopped = false;
   let busy = false;
+  let resolveStopped: (() => void) | undefined;
 
   const processNext = async () => {
     if (stopped || busy) return;
@@ -137,6 +138,7 @@ export function startDeepScanWorker(): () => void {
       logger.error({ err: error }, 'deep scan queue polling failed');
     } finally {
       busy = false;
+      if (stopped) resolveStopped?.();
     }
   };
 
@@ -147,5 +149,7 @@ export function startDeepScanWorker(): () => void {
   return () => {
     stopped = true;
     clearInterval(poller);
+    if (!busy) return Promise.resolve();
+    return new Promise<void>((resolve) => { resolveStopped = resolve; });
   };
 }
