@@ -13,7 +13,7 @@ import { publicScanLimiter } from '../../middleware/rate-limit';
 import { renderAssessmentPdf } from './pdf-report';
 
 export const deepScanRequestsRouter = Router();
-const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE'] as const;
+const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE'] as const;
 const approvalSchema = z.object({
   documentsReceived: z.literal(true),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
@@ -77,6 +77,7 @@ const adminCreateSchema = z.object({
   documentReference: z.string().trim().max(500).optional(),
   includeSqlInjection: z.boolean().default(false),
   includeReflectedXss: z.boolean().default(false),
+  includeSsrfCallback: z.boolean().default(false),
 });
 
 deepScanRequestsRouter.get('/admin/organizations', requireAuth(), requirePlatformAdmin, async (_req, res) => {
@@ -95,7 +96,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
   if (!organization) throw notFound('Organization');
   const websiteHost = hostOf(input.websiteUrl);
   const id = randomUUID();
-  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : [])];
+  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : [])];
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11) RETURNING *',
     id, input.organizationId, user.id, input.companyName, input.contactName, input.contactEmail,
@@ -183,7 +184,7 @@ deepScanRequestsRouter.post('/runs/:runId/retest', publicScanLimiter, requireAut
   if (!request || request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'Retesting requires current, unexpired administrator approval');
   }
-  if (!request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE'].includes(module))) {
+  if (!request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE'].includes(module))) {
     throw unprocessable('MODULE_NOT_APPROVED', 'No supported active verification module remains approved');
   }
   const id = randomUUID();
@@ -249,7 +250,7 @@ deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatform
   const approvedScope = safeScope(input.approvedScope, request.websiteHost);
   if (!approvedScope.includes(request.websiteHost)) throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the submitted website host');
   const approvedModules = [...new Set(input.approvedModules)];
-  if (approvedModules.some((m) => !['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE'].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
+  if (approvedModules.some((m) => !['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE'].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
   if (approvedModules.some((m) => !request.requestedModules.includes(m))) throw unprocessable('MODULE_SCOPE_MISMATCH', 'Only requested modules can be approved');
   const now = new Date();
   const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
