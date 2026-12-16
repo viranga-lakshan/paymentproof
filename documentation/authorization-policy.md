@@ -10,7 +10,16 @@ PaymentProof separates passive public observation from active/deep testing. The 
 - It does not authenticate to the website, submit forms, alter data, place orders, call private APIs, or access internal networks. Findings are labelled as public observations and must not be described as confirmed backend vulnerabilities.
 - PaymentProof account sign-in, organization isolation, application RBAC, rate limits, and SSRF protections remain enabled. These protect the SaaS platform; they are not website-owner approval steps.
 
-## 2. Deep testing modes
+## 2. Manual deep-scan access review
+
+- A company submits its website URL, company/contact details, requested domain scope and requested test modules from its organization.
+- The company separately emails its company permission documents to the PaymentProof review team. The application stores an email reference, not uploaded identity documents.
+- A PaymentProof platform administrator manually confirms document receipt and review, then approves or rejects the request. Approval requires an MFA-verified platform-admin session when privileged MFA is enabled.
+- Approval is limited to the submitted host and explicitly related subdomains, requested modules, and a maximum 30-day access window (default 7 days). A request cannot approve modules that were not requested.
+- The request status and review decision are tenant-isolated and audit logged. This approval workflow replaces DNS/file verification for the new manual-review request path; it does not silently grant access to unrelated hosts.
+- The current implementation records and manages access approval. It does not yet run active SQL injection or authenticated backend tests; those engines must be implemented and gated against this approval record before being exposed as runnable features.
+
+## 3. Deep testing modes
 
 | | Mode A: Passive scanning | Mode B: Deep payment testing |
 |---|---|---|
@@ -18,7 +27,7 @@ PaymentProof separates passive public observation from active/deep testing. The 
 | Methods | `PASSIVE_HTTP`, `TLS_INSPECTION`, `SECURITY_HEADERS`, `COOKIE_INSPECTION`, `SCRIPT_INVENTORY`, `CHECKOUT_DISCOVERY`, `PROVIDER_DETECTION` | All, including `WEBHOOK_VALIDATION`, `PAYMENT_LOGIC`, `FULFILMENT_AUTHORIZATION`, `API_SECURITY_ACTIVE`, `ZAP_BASELINE` |
 | What results mean | Public observations only. They never prove an internal backend vulnerability. | Evidence from sandbox, staging or lab fixtures using synthetic accounts and test credentials. |
 
-## 3. Target registration
+## 4. Target registration
 
 * Public environments (`PRODUCTION`, `STAGING`, `TESTING`) must use a **domain name**. IP literals, `localhost`, `*.local` and single-label hosts are rejected.
 * `PRODUCTION` targets must use `https://`.
@@ -27,7 +36,7 @@ PaymentProof separates passive public observation from active/deep testing. The 
 * **Approved scope** may only contain the target host and its sub-domains (`shop.example.com`, `*.shop.example.com`). Wildcards must have at least two labels (`*.com` is rejected).
 * The registrant must tick an explicit ownership/permission attestation. It is stored in the audit log.
 
-## 4. Domain ownership verification
+## 5. Domain ownership verification
 
 | Method | Proof | Covers |
 |---|---|---|
@@ -40,7 +49,7 @@ PaymentProof separates passive public observation from active/deep testing. The 
 * Scope beyond the exact host (sub-domains or wildcards) requires the most recent successful verification to be `DNS_TXT` (`SCOPE_REQUIRES_DNS_VERIFICATION`).
 * *Integration token* and *owner-controlled agent* verification are modelled in the schema and planned for Phase 7.
 
-## 5. Target approval (authorization record)
+## 6. Target approval (authorization record)
 
 Approval requires the `target.approve` permission (Owner or Security Administrator), **an MFA-verified session**, and a verified target. Each approval stores an `AuthorizationRecord` with:
 
@@ -50,7 +59,7 @@ Approval requires the `target.approve` permission (Owner or Security Administrat
 
 A new approval revokes earlier target-level approvals. Suspending a target revokes all authorizations and cancels active assessments.
 
-## 6. Assessments
+## 7. Assessments
 
 Each assessment records: owner, target, environment, mode, allowed methods, include/exclude host rules, start/expiry window (≤ 90 days, within the owner authorization), rate limit, concurrency, and its own authorization record.
 
@@ -63,7 +72,7 @@ Validation on creation:
 
 Lifecycle: approval (`assessment.approve` + MFA) creates a SHA-256-attested record of the exact scope, methods, window and limits. **Start** (`assessment.execute`) re-checks that the target is still approved and the authorization still valid, and that the window is open. Expiry is enforced lazily and cancels outstanding jobs.
 
-## 7. Network egress rules (all outbound requests)
+## 8. Network egress rules (all outbound requests)
 
 * `http`/`https` only; credentials in URLs are refused; public targets are restricted to ports 80/443/8080/8443.
 * Every resolved address must be public unicast. Loopback, RFC 1918, CGNAT, link-local, multicast, reserved, ULA, IPv4-mapped/NAT64/6to4 forms of these, and metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`) are blocked.
@@ -71,7 +80,7 @@ Lifecycle: approval (`assessment.approve` + MFA) creates a SHA-256-attested reco
 * Every redirect hop is re-validated against scope, exclusions, port and address rules. Hops are capped, and so are response size and time.
 * Lab mode allows loopback/private ranges for allow-listed lab hosts only. Link-local and metadata stay blocked.
 
-## 8. Never
+## 9. Never
 
 PaymentProof does not and will not:
 
