@@ -20,6 +20,7 @@ type ReviewItem = {
 const MODULE_LABELS: Record<string,string> = {
   PASSIVE_WEBSITE_SCAN: 'Passive website scan',
   SQL_INJECTION_SAFE: 'Bounded SQL injection checks',
+  XSS_REFLECTION_SAFE: 'Safe reflected XSS checks (inert payload only)',
   API_SECURITY: 'API security (not implemented)',
   AUTHENTICATION: 'Authentication (not implemented)',
   CONFIGURATION: 'Backend configuration (not implemented)',
@@ -36,6 +37,7 @@ export default function DeepScanAdminPage() {
   const [websiteUrl, setWebsiteUrl] = React.useState('');
   const [documentReference, setDocumentReference] = React.useState('');
   const [includeSqlInjection, setIncludeSqlInjection] = React.useState(false);
+  const [includeReflectedXss, setIncludeReflectedXss] = React.useState(false);
   const [notes, setNotes] = React.useState<Record<string,string>>({});
   const [scope, setScope] = React.useState<Record<string,string>>({});
   const [received, setReceived] = React.useState<Record<string,boolean>>({});
@@ -55,10 +57,10 @@ export default function DeepScanAdminPage() {
   const addWebsite = useMutation({
     mutationFn: () => api('/deep-scan-requests/admin', {
       method: 'POST', org: false,
-      body: { organizationId, companyName, contactName, contactEmail, websiteUrl, documentReference: documentReference || undefined, includeSqlInjection },
+      body: { organizationId, companyName, contactName, contactEmail, websiteUrl, documentReference: documentReference || undefined, includeSqlInjection, includeReflectedXss },
     }),
     onSuccess: async () => {
-      setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl(''); setDocumentReference(''); setIncludeSqlInjection(false);
+      setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl(''); setDocumentReference(''); setIncludeSqlInjection(false); setIncludeReflectedXss(false);
       await qc.invalidateQueries({ queryKey: ['platform-deep-scan-requests'] });
     },
   });
@@ -67,7 +69,7 @@ export default function DeepScanAdminPage() {
       method: 'POST', org: false, body: {
         documentsReceived: received[item.id] === true,
         approvedScope: (scope[item.id] || item.websiteHost).split(',').map((x) => x.trim()).filter(Boolean),
-        approvedModules: item.requestedModules.filter((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE'].includes(m)),
+        approvedModules: item.requestedModules.filter((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE'].includes(m)),
         reviewNotes, validityDays: 7,
       },
     }),
@@ -99,6 +101,7 @@ export default function DeepScanAdminPage() {
             <Field id="intake-url" label="Website URL"><Input type="url" placeholder="https://example.com" value={websiteUrl} onChange={(e)=>setWebsiteUrl(e.target.value)} required/></Field>
             <Field id="intake-reference" label="Email / authorization document reference" hint="Email subject, received date or internal reference; do not store sensitive document contents here."><Input value={documentReference} onChange={(e)=>setDocumentReference(e.target.value)}/></Field>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSqlInjection} onChange={(e)=>setIncludeSqlInjection(e.target.checked)}/> Also request the currently available bounded SQL injection assessment (requires separate scope approval).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeReflectedXss} onChange={(e)=>setIncludeReflectedXss(e.target.checked)}/> Also request safe reflected-input / HTML-context checks (inert non-executable payload only; requires separate scope approval).</label>
             <div className="flex justify-end md:col-span-2"><Button type="submit" loading={addWebsite.isPending} disabled={!organizationId || !companyName.trim() || !contactName.trim() || !contactEmail.trim() || !websiteUrl.trim()}>Add to review queue</Button></div>
           </form>
         </CardContent>
@@ -126,7 +129,7 @@ export default function DeepScanAdminPage() {
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={received[item.id] ?? false} onChange={(e)=>setReceived((s)=>({...s,[item.id]:e.target.checked}))}/> Authorization document received and manually reviewed</label>
                   <div className="flex flex-wrap justify-end gap-2 md:col-span-2">
                     <Button variant="secondary" onClick={()=>reject.mutate(item)} loading={reject.isPending}>Reject</Button>
-                    <Button onClick={()=>approve.mutate({item,reviewNotes:notes[item.id] || ''})} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m)=>['PASSIVE_WEBSITE_SCAN','SQL_INJECTION_SAFE'].includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
+                    <Button onClick={()=>approve.mutate({item,reviewNotes:notes[item.id] || ''})} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m)=>['PASSIVE_WEBSITE_SCAN','SQL_INJECTION_SAFE','XSS_REFLECTION_SAFE'].includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
                   </div>
                 </div>
               )}
