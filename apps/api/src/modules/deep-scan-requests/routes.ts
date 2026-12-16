@@ -57,8 +57,8 @@ function hostOf(value: string) {
   return host;
 }
 function safeScope(scope: string[], host: string) {
-  const normalized = [...new Set(scope.map((s) => s.toLowerCase().replace(/^\*\./, '')))];
-  if (normalized.some((s) => s !== host && !s.endsWith('.' + host))) {
+  const normalized = [...new Set(scope.map((s) => s.trim().toLowerCase().replace(/\.$/, '')))];
+  if (normalized.some((s) => { const base = s.startsWith('*.') ? s.slice(2) : s; return (s.includes('*') && !s.startsWith('*.')) || (base !== host && !base.endsWith('.' + host)); })) {
     throw unprocessable('SCOPE_MISMATCH', 'Scope must be the submitted website host or a related subdomain');
   }
   return normalized;
