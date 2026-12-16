@@ -103,6 +103,15 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
   res.status(201).json({ request: rows[0] });
 });
 
+deepScanRequestsRouter.get('/runs', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const runs = await prisma.$queryRawUnsafe<Array<Record<string, unknown>>>(
+    'SELECT "id","requestId","status","results","error","startedAt","completedAt" FROM "DeepScanRun" WHERE "organizationId"=$1::uuid ORDER BY "startedAt" DESC LIMIT 50',
+    org.id,
+  );
+  res.json({ items: runs });
+});
+
 deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
   const owned = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
