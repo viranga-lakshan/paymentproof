@@ -53,9 +53,8 @@ const NAV: Array<{ heading: string; items: NavItem[] }> = [
       { label: 'Overview', href: '/overview', icon: LayoutDashboard },
       { label: 'Website Scanner', href: '/scanner', icon: Globe, permission: 'publicscan.view' },
       { label: 'Deep Scan Access', href: '/deep-scans', icon: ShieldCheck, permission: 'publicscan.create' },
-      { label: 'Payment Security', href: '/payment-security', icon: CreditCard, phase: 5 },
-      { label: 'API Security', href: '/api-security', icon: Network, phase: 5 },
-      { label: 'Payment Logic Tests', href: '/payment-logic', icon: FlaskConical, phase: 4 },
+      { label: 'Payment Security Lab', href: '/payment-security', icon: CreditCard, permission: 'labmerchant.view' },
+      { label: 'API Auth & IDOR Lab', href: '/api-security', icon: Network, permission: 'labmerchant.view' },
     ],
   },
   {
