@@ -86,11 +86,11 @@ export function startDeepScanWorker(): () => Promise<void> {
           request.expiresAt <= new Date() ||
           !request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE'].includes(module))
         ) {
-          throw new Error('The authorization approval is missing, expired, revoked, or does not include SQL_INJECTION_SAFE');
+          throw new Error('The authorization approval is missing, expired, revoked, or does not include a supported active verification module');
         }
 
         const approvedScope = request.approvedScope ?? [request.websiteHost];
-        const moduleResults = [];
+        const moduleResults: Array<Awaited<ReturnType<typeof runSafeSqlInjectionAssessment>> | Awaited<ReturnType<typeof runSafeReflectedXssAssessment>>> = [];
         if (request.approvedModules.includes('SQL_INJECTION_SAFE')) {
           moduleResults.push(await runSafeSqlInjectionAssessment(request.websiteUrl, approvedScope));
         }
