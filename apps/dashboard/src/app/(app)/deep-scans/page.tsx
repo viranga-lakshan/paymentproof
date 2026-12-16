@@ -14,11 +14,11 @@ import { formatDateTime } from '@/lib/format';
 
 const MODULES = [
   ['SQL_INJECTION_SAFE', 'SQL injection checks', 'Controlled, non-destructive SQLi indicators and verification.'],
-  ['API_SECURITY', 'API security', 'Public API discovery and scoped security checks.'],
-  ['AUTHENTICATION', 'Authentication review', 'Session, token and access-control review.'],
-  ['CONFIGURATION', 'Backend configuration', 'Observable configuration leaks and unsafe exposure.'],
-  ['TLS_HEADERS', 'TLS and security headers', 'Transport and browser security configuration.'],
-  ['WEBSITE_CRAWL', 'Website and endpoint discovery', 'In-scope pages, scripts and API references.'],
+  ['API_SECURITY', 'API security (planned)', 'The module is planned and cannot be approved for execution yet.'],
+  ['AUTHENTICATION', 'Authentication review (planned)', 'The module is planned and cannot be approved for execution yet.'],
+  ['CONFIGURATION', 'Backend configuration (planned)', 'The module is planned and cannot be approved for execution yet.'],
+  ['TLS_HEADERS', 'TLS and security headers (planned)', 'Use the existing passive website scanner for current TLS/header observations.'],
+  ['WEBSITE_CRAWL', 'Website and endpoint discovery (planned)', 'The deep-scan module is planned; public crawl observations are available in Website Scanner.'],
 ] as const;
 
 type RequestItem = {
@@ -73,7 +73,7 @@ export default function DeepScanAccessPage() {
   const [contactEmail, setContactEmail] = React.useState('');
   const [websiteUrl, setWebsiteUrl] = React.useState('');
   const [scope, setScope] = React.useState('');
-  const [selected, setSelected] = React.useState<string[]>(['SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL']);
+  const [selected, setSelected] = React.useState<string[]>(['SQL_INJECTION_SAFE']);
   const [documentReference, setDocumentReference] = React.useState('');
   const [notes, setNotes] = React.useState('');
   const [documentsSent, setDocumentsSent] = React.useState(false);
@@ -122,11 +122,11 @@ export default function DeepScanAccessPage() {
                 <Input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="example.com, api.example.com" required />
               </Field>
               <div>
-                <p className="mb-2 text-sm font-medium text-fg">Testing modules requested</p>
+                <p className="mb-2 text-sm font-medium text-fg">Testing modules requested</p><p className="mb-2 text-xs text-muted">SQL injection checks are currently available for approved deep scans. Other deep modules are shown as the roadmap and cannot be selected yet.</p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {MODULES.map(([key, label, desc]) => (
                     <label key={key} className="flex cursor-pointer gap-2 rounded-lg border border-border p-3">
-                      <input type="checkbox" checked={selected.includes(key)} onChange={(e) => setSelected((old) => e.target.checked ? [...old, key] : old.filter((x) => x !== key))} />
+                      <input type="checkbox" checked={selected.includes(key)} disabled={key !== 'SQL_INJECTION_SAFE'} onChange={(e) => setSelected((old) => e.target.checked ? [...old, key] : old.filter((x) => x !== key))} />
                       <span><span className="block text-sm font-medium text-fg">{label}</span><span className="block text-xs text-muted">{desc}</span></span>
                     </label>
                   ))}
