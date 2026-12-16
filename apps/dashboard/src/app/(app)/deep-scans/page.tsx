@@ -105,6 +105,8 @@ export default function DeepScanAccessPage() {
           {approved.map((item) => {
             const modules = item.approvedModules ?? [];
             const sqlApproved = modules.includes('SQL_INJECTION_SAFE');
+            const xssApproved = modules.includes('XSS_REFLECTION_SAFE');
+            const canRunAssessment = sqlApproved || xssApproved;
             const activeRun = runItems.find((run) => run.requestId === item.id && (run.status === 'QUEUED' || run.status === 'RUNNING'));
             const itemRuns = runItems.filter((run) => run.requestId === item.id);
             return (
@@ -127,14 +129,14 @@ export default function DeepScanAccessPage() {
                   <div className="flex flex-wrap gap-2">
                     {modules.map((module) => <Badge key={module}>{module.replaceAll('_', ' ')}</Badge>)}
                   </div>
-                  {sqlApproved ? (
+                  {canRunAssessment ? (
                     <div className="flex flex-wrap items-center gap-3">
                       <Button
                         onClick={() => startRun.mutate(item.id)}
                         loading={startRun.isPending && startRun.variables === item.id}
                         disabled={Boolean(activeRun) || startRun.isPending}
                       >
-                        <Play className="size-4" /> Run SQL injection assessment
+                        <Play className="size-4" /> Run approved security assessment
                       </Button>
                       {activeRun && (
                         <Badge tone={statusTone(activeRun.status)}>
@@ -143,7 +145,7 @@ export default function DeepScanAccessPage() {
                       )}
                     </div>
                   ) : (
-                    <p className="text-sm text-muted">SQL_INJECTION_SAFE was not included in the approved modules. Ask the administrator to review a new or updated authorization request.</p>
+                    <p className="text-sm text-muted">Neither SQL_INJECTION_SAFE nor XSS_REFLECTION_SAFE was included in the approved modules. Ask the administrator to review an updated authorization request.</p>
                   )}
 
                   {itemRuns.length > 0 && (
