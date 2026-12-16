@@ -201,7 +201,7 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
     scopeNote: String(result.scopeNote ?? '') + findingDeltaNote(result.findingDelta), findings, callbackObservations: callbackRecords, findingDelta: result.findingDelta ?? null, reportSha256: report.sha256,
   };
   const saved = await prisma.deepScanReport.create({
-    data: { id: randomUUID(), organizationId: org.id, runId: run.id, generatedById: userId, sha256: report.sha256, contentBytes: report.bytes, snapshot },
+    data: { id: randomUUID(), organizationId: org.id, runId: run.id, generatedById: userId, sha256: report.sha256, contentBytes: report.bytes, snapshot: JSON.parse(JSON.stringify(snapshot)) },
     select: { id: true, sha256: true, createdAt: true },
   });
   await audit(req, { action: 'deepscan.report.generated', entityType: 'DeepScanReport', entityId: saved.id, organizationId: org.id, metadata: { runId: run.id, sha256: saved.sha256, immutableSnapshot: true } });
