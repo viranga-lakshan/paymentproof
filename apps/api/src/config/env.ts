@@ -29,6 +29,11 @@ const schema = z.object({
   VERIFICATION_VALIDITY_DAYS: z.coerce.number().int().min(1).max(365).default(90),
   SSRF_CALLBACK_BASE_URL: z.string().url().optional(),
   DB_METADATA_ALLOWED_HOSTS: z.string().default('').transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
+  STRIPE_SECRET_KEY: z.string().startsWith('sk_test_').optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().min(16).optional(),
+  PAYHERE_MERCHANT_ID: z.string().min(1).optional(),
+  PAYHERE_MERCHANT_SECRET: z.string().min(1).optional(),
+  PAYHERE_NOTIFY_URL: z.string().url().optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
