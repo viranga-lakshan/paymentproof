@@ -1,6 +1,7 @@
 ALTER TABLE "DeepScanRun"
   ALTER COLUMN "status" SET DEFAULT 'QUEUED',
-  ADD COLUMN "leaseExpiresAt" TIMESTAMPTZ(3);
+  ADD COLUMN "leaseExpiresAt" TIMESTAMPTZ(3),
+  ADD COLUMN "leaseToken" UUID;
 
 -- A request can have only one queued/running scan at a time, including
 -- concurrent API requests and multiple API worker processes.
