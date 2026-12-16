@@ -89,20 +89,20 @@ export async function attemptMarkPaid(merchant: LabMerchant, order: LabOrder, si
   // order transition atomically. The database unique constraints are the final
   // guard against concurrent duplicate events and transaction reuse.
   if (signal.source !== 'WEBHOOK') {
-    await recordEvent(merchant.id, order.id, signal, false);
+    await recordRejectedEvent(merchant.id, order.id, signal);
     return { paid: false, reason: 'FRONTEND_SIGNAL_NOT_TRUSTED' };
   }
   const expected = signPayload(merchant.webhookSecret, webhookPayload(order.id, signal));
   if (!signal.signature || !safeEqual(signal.signature, expected)) {
-    await recordEvent(merchant.id, order.id, signal, false);
+    await recordRejectedEvent(merchant.id, order.id, signal);
     return { paid: false, reason: 'INVALID_SIGNATURE' };
   }
   if (signal.claimedStatus !== 'SUCCEEDED') {
-    await recordEvent(merchant.id, order.id, signal, false);
+    await recordRejectedEvent(merchant.id, order.id, signal);
     return { paid: false, reason: 'NOT_A_SUCCESS_EVENT' };
   }
   if (signal.claimedAmountCents !== order.amountCents || signal.claimedCurrency !== order.currency) {
-    await recordEvent(merchant.id, order.id, signal, false);
+    await recordRejectedEvent(merchant.id, order.id, signal);
     return { paid: false, reason: 'AMOUNT_MISMATCH' };
   }
   const previouslyReceived = await prisma.labWebhookEvent.findUnique({
@@ -111,7 +111,7 @@ export async function attemptMarkPaid(merchant: LabMerchant, order: LabOrder, si
   });
   if (previouslyReceived) return { paid: false, reason: 'DUPLICATE_EVENT' };
   if (order.status !== 'PENDING') {
-    await recordEvent(merchant.id, order.id, signal, false);
+    await recordRejectedEvent(merchant.id, order.id, signal);
     return { paid: false, reason: 'INVALID_STATE_TRANSITION' };
   }
 
@@ -162,6 +162,29 @@ export async function attemptMarkPaid(merchant: LabMerchant, order: LabOrder, si
 
 function webhookPayload(orderId: string, signal: PaymentSignal) {
   return { orderId, type: signal.claimedStatus, amountCents: signal.claimedAmountCents, currency: signal.claimedCurrency, transactionId: signal.transactionId };
+}
+
+/**
+ * Invalid/untrusted deliveries are retained for the synthetic audit trail, but
+ * their caller-supplied event IDs must not reserve the provider's idempotency
+ * namespace. Otherwise an unsigned request could pre-claim a legitimate event
+ * ID and cause the later correctly signed delivery to be rejected.
+ */
+async function recordRejectedEvent(merchantId: string, orderId: string, signal: PaymentSignal) {
+  await prisma.labWebhookEvent.create({
+    data: {
+      merchantId,
+      orderId,
+      eventId: `rejected_${randomToken(18)}`,
+      type: signal.claimedStatus,
+      payload: {
+        ...webhookPayload(orderId, signal),
+        source: signal.source,
+        rejectedEventIdSupplied: Boolean(signal.eventId),
+      },
+      processedAt: null,
+    },
+  });
 }
 
 async function recordEvent(merchantId: string, orderId: string, signal: PaymentSignal, processed: boolean) {
