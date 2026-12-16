@@ -4,7 +4,7 @@ This document describes what PaymentProof currently observes, what it can assess
 
 ## Available in the current public website scan
 
-The public scanner is read-only. It makes normal HTTP(S) reads to the submitted public host, follows the existing bounded crawl policy, and inspects browser-delivered material. It does not authenticate, submit forms, execute JavaScript, mutate records, or call discovered API routes with attack payloads.
+The public scanner is read-only. It makes normal HTTP(S) reads only to a website URL stored in an active administrator-approved request, follows the existing bounded crawl policy, and inspects browser-delivered material. It does not accept an arbitrary URL from the client scanner form, authenticate to the target, submit forms, execute JavaScript, mutate records, or call discovered API routes with attack payloads.
 
 | Area | Current coverage | Important limitation |
 |---|---|---|
@@ -17,7 +17,7 @@ The public scanner is read-only. It makes normal HTTP(S) reads to the submitted 
 
 ## Available with manual authorization
 
-The Deep Scan Access workflow requires the requester to submit company authorization documents by email and a platform administrator to confirm receipt, approve exact hosts/modules, and set an expiry. The active deep-scan runner currently implements only bounded SQL injection indicators against eligible public GET parameters.
+The website intake workflow is administrator-controlled: clients send website details and signed authorization documents by email; a platform administrator manually adds the organization, website URL and email/document reference, confirms the document was received and reviewed, approves exact hosts/modules, and sets an expiry. The passive scanner becomes available only after the request is approved with the `PASSIVE_WEBSITE_SCAN` module. The active deep-scan runner currently implements only bounded SQL injection indicators against eligible public GET parameters.
 
 SQL injection checks skip credential-like parameters, cap candidates and response sizes, stay inside the approved host scope, and store response metadata rather than response bodies or returned database rows. Boolean/time differentials are indicators and can be false positives.
 
@@ -62,7 +62,7 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 
 | Feature | Status |
 |---|---|
-| Public passive scan and crawl | Implemented |
+| Public passive scan and crawl | Implemented; requires an active administrator-approved website request |
 | Public API route inventory | Implemented as discovery only |
 | Passive XSS / SSRF / database exposure indicators | Implemented as review indicators only |
 | Security headers, CSP, cookies, TLS and DNS | Implemented |
@@ -99,6 +99,12 @@ The Secure policy should pass the defined expected outcomes. Vulnerable Demo int
 
 **Important limitation:** this is a policy simulator, not an active scanner for customer APIs. It does not accept credentials, call supplied endpoints, or inspect a real application's authorization logic. A separate authorized integration is required for real API testing, using owner-provided least-privilege test identities, explicitly approved endpoints, synthetic records, strict request budgets and no destructive operations.
 
+## Administrator-managed website intake
+
+Clients do not submit website URLs through the dashboard. They email the PaymentProof team their company/contact details, website URL, requested scope, and signed authorization document. A platform administrator creates the intake record against the correct organization, records an email/document reference, manually reviews the document, approves the host scope and selects `PASSIVE_WEBSITE_SCAN` (and optionally the separately implemented `SQL_INJECTION_SAFE` module). Approval is MFA-protected and expires after the configured validity window. The scanner UI lists only approved, unexpired passive-scan requests; the scan API accepts the request ID rather than a caller-supplied URL and derives the target URL from the approved record. This prevents clients from changing the scan destination after approval.
+
+The client-facing Deep Scan Access page is now informational only and the client submission navigation has been removed. The platform administrator uses **Administration → Deep Scan Reviews** to add and review websites.
+
 ## Dashboard navigation
 
-Payment Security Lab and API Auth & IDOR Lab are now enabled for organization members with the lab viewing permission. Management actions remain separately protected by the lab management permission and MFA.
+Payment Security Lab and API Auth & IDOR Lab are enabled for organization members with the lab viewing permission. Management actions remain separately protected by the lab management permission and MFA.
