@@ -1,9 +1,9 @@
 import { PrismaClient } from '@paymentproof/database';
 import { config } from '../../config/env';
 
-function connectionHost(connectionString: string): { host: string; protocol: string; sslmode: string | null } {
+function connectionHost(connectionString: string): { host: string; port: string; protocol: string; sslmode: string | null } {
   const url = new URL(connectionString);
-  return { host: url.hostname.toLowerCase(), protocol: url.protocol, sslmode: url.searchParams.get('sslmode') };
+  return { host: url.hostname.toLowerCase(), port: url.port || '5432', protocol: url.protocol, sslmode: url.searchParams.get('sslmode') };
 }
 
 /**
@@ -15,7 +15,7 @@ export async function runDatabaseMetadataReview(connectionString: string) {
   const cfg = config();
   const parsed = connectionHost(connectionString);
   if (parsed.protocol !== 'postgresql:' && parsed.protocol !== 'postgres:') throw new Error('Only PostgreSQL connection strings are supported');
-  if (!parsed.host || !cfg.DB_METADATA_ALLOWED_HOSTS.includes(parsed.host)) {
+  if (!parsed.host || !cfg.DB_METADATA_ALLOWED_HOSTS.includes(parsed.host + ':' + parsed.port)) {
     throw new Error('Database host is not in DB_METADATA_ALLOWED_HOSTS');
   }
   if (parsed.sslmode !== 'require' && parsed.sslmode !== 'verify-ca' && parsed.sslmode !== 'verify-full') {
