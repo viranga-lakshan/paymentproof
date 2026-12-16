@@ -9,7 +9,6 @@ import {
   ClipboardCheck,
   CreditCard,
   FileText,
-  FlaskConical,
   Globe,
   LayoutDashboard,
   LogOut,
