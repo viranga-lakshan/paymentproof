@@ -2,6 +2,7 @@ import { NetworkPolicyError, redactHeaders, safeFetch, type SafeResponse } from 
 import { publicScanPolicy } from '../../lib/network';
 import { availabilityModule, cookiesModule, dnsModule, headersModule, scoreOf, scriptsModule, tlsModule, type ScanModule } from '../../lib/scan-modules';
 import { websiteCrawlModule } from '../../lib/website-crawler';
+import { surfaceAnalysisModule } from './surface-analysis';
 
 /**
  * Passive public-website scanner (Mode A from the product spec).
@@ -75,6 +76,7 @@ export async function runPublicScan(
     await dnsModule(finalUrl.hostname),
     scriptsModule(html, finalUrl),
     crawlModule,
+    surfaceAnalysisModule(html, finalUrl),
   ];
 
   return { requestedUrl: targetUrl, finalUrl: res.url, host: finalUrl.hostname, modules, overallRiskScore: scoreOf(modules) };
