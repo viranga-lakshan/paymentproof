@@ -5,7 +5,8 @@ import { tenant } from '../../lib/context';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
 import { parse } from '../../lib/validate';
 import { z } from 'zod';
-import { ensureLabMerchant, resetLabMerchant, setInsecureMode } from '../lab-merchant/service';
+import { createLabOrder, ensureLabMerchant, resetLabMerchant, setInsecureMode } from '../lab-merchant/service';
+import { createPayHereSandboxCheckout, createStripeSandboxCheckout } from './provider-adapters';
 import { PP_TEST_CODES, runPpTest } from '../lab-merchant/pp-tests';
 
 export const paymentLabRouter = Router();
@@ -35,6 +36,31 @@ async function getOrCreateLab(organizationId: string, userId: string) {
   const merchant = await ensureLabMerchant(organizationId, target.id);
   return { target, merchant };
 }
+
+const providerCheckoutSchema = z.object({
+  amountCents: z.number().int().min(100).max(100000),
+  currency: z.string().trim().regex(/^[A-Za-z]{3}$/).transform((v) => v.toUpperCase()),
+});
+
+paymentLabRouter.post('/providers/stripe/checkout', requirePermission('labmerchant.view'), async (req, res) => {
+  const { org, user } = tenant(req);
+  const input = parse(providerCheckoutSchema, req.body);
+  const { merchant } = await getOrCreateLab(org.id, user.id);
+  const order = await createLabOrder(merchant.id, input);
+  const checkout = await createStripeSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
+  await audit(req, { action: 'payment_lab.stripe_sandbox_checkout_created', entityType: 'LabOrder', entityId: order.id, metadata: { provider: 'STRIPE_SANDBOX', amountCents: order.amountCents, currency: order.currency } });
+  res.status(201).json({ order: { id: order.id, status: order.status, amountCents: order.amountCents, currency: order.currency }, checkout });
+});
+
+paymentLabRouter.post('/providers/payhere/checkout', requirePermission('labmerchant.view'), async (req, res) => {
+  const { org, user } = tenant(req);
+  const input = parse(providerCheckoutSchema.extend({ currency: z.enum(['LKR', 'USD']) }), req.body);
+  const { merchant } = await getOrCreateLab(org.id, user.id);
+  const order = await createLabOrder(merchant.id, input);
+  const checkout = createPayHereSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
+  await audit(req, { action: 'payment_lab.payhere_sandbox_checkout_created', entityType: 'LabOrder', entityId: order.id, metadata: { provider: 'PAYHERE_SANDBOX', amountCents: order.amountCents, currency: order.currency } });
+  res.status(201).json({ order: { id: order.id, status: order.status, amountCents: order.amountCents, currency: order.currency }, checkout });
+});
 
 paymentLabRouter.get('/', requirePermission('labmerchant.view'), async (req, res) => {
   const { org, user } = tenant(req);
