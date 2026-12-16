@@ -25,7 +25,7 @@ export async function runSafeSsrfCallbackAssessment(
   requestId: string,
 ) {
   const callbackUrl = new URL(callbackBaseUrl);
-  if (callbackUrl.protocol !== 'https:' || isIP(callbackUrl.hostname) || callbackUrl.hostname === 'localhost' || callbackUrl.username || callbackUrl.password || callbackUrl.search || callbackUrl.hash) {
+  if (callbackUrl.protocol !== 'https:' || isIP(callbackUrl.hostname) || (callbackUrl.hostname === 'localhost' || callbackUrl.hostname.endsWith('.localhost') || callbackUrl.hostname.endsWith('.local')) || callbackUrl.username || callbackUrl.password || callbackUrl.search || callbackUrl.hash) {
     throw new Error('SSRF callback receiver must use HTTPS');
   }
   const token = randomToken(32);
