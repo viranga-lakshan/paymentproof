@@ -840,10 +840,11 @@ model DeepScanRun {
   id             String   @id @db.Uuid
   requestId      String   @db.Uuid
   organizationId String   @db.Uuid
-  status         String   @default("RUNNING") @db.VarChar(16)
+  status         String   @default("QUEUED") @db.VarChar(16)
   results        Json?
   error          String?
   startedAt      DateTime @default(now()) @db.Timestamptz(3)
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
   completedAt    DateTime? @db.Timestamptz(3)
 
   request      DeepScanRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
