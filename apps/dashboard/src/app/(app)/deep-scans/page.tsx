@@ -60,6 +60,37 @@ function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
   return 'accent';
 }
 
+function ApiAuthzTestPanel({ requestId }: { requestId: string }) {
+  const [unauthenticatedPath, setUnauthenticatedPath] = React.useState('/api/me');
+  const [ownerResourcePath, setOwnerResourcePath] = React.useState('');
+  const [crossTenantResourcePath, setCrossTenantResourcePath] = React.useState('');
+  const [ownerBearerToken, setOwnerBearerToken] = React.useState('');
+  const [otherTenantBearerToken, setOtherTenantBearerToken] = React.useState('');
+  const [result, setResult] = React.useState<{ results: { summary: string; scopeNote: string; findings: Array<{ code: string; title: string; severity: string; description: string }> } } | null>(null);
+  const run = useMutation({
+    mutationFn: () => api<{ run: { results: NonNullable<typeof result>['results'] } }>(`/deep-scan-requests/${requestId}/api-authz-test`, {
+      method: 'POST',
+      body: { unauthenticatedPath, ownerResourcePath, crossTenantResourcePath, ownerBearerToken, otherTenantBearerToken },
+    }),
+    onSuccess: (response) => setResult(response.run.results),
+  });
+  return (
+    <div className="space-y-3 rounded-lg border border-border p-3">
+      <div><h3 className="text-sm font-semibold">Read-only API authentication / IDOR check</h3><p className="text-xs text-muted">Use only owner-provided least-privilege test accounts and synthetic staging records. Tokens are sent for this request only and are not stored.</p></div>
+      <div className="grid gap-2 md:grid-cols-2">
+        <label className="text-xs">Protected unauthenticated GET path<input className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" value={unauthenticatedPath} onChange={(e)=>setUnauthenticatedPath(e.target.value)} /></label>
+        <label className="text-xs">Owner's own resource GET path<input className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" placeholder="/api/tenants/A/records/TEST-1" value={ownerResourcePath} onChange={(e)=>setOwnerResourcePath(e.target.value)} /></label>
+        <label className="text-xs">Other tenant's synthetic resource GET path<input className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" placeholder="/api/tenants/A/records/TEST-2" value={crossTenantResourcePath} onChange={(e)=>setCrossTenantResourcePath(e.target.value)} /></label>
+        <label className="text-xs">Tenant A test bearer token<input type="password" autoComplete="off" className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" value={ownerBearerToken} onChange={(e)=>setOwnerBearerToken(e.target.value)} /></label>
+        <label className="text-xs">Tenant B test bearer token<input type="password" autoComplete="off" className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" value={otherTenantBearerToken} onChange={(e)=>setOtherTenantBearerToken(e.target.value)} /></label>
+      </div>
+      <Button size="sm" onClick={()=>run.mutate()} loading={run.isPending} disabled={!ownerResourcePath.startsWith('/') || !crossTenantResourcePath.startsWith('/') || !ownerBearerToken || !otherTenantBearerToken}>Run three read-only GET checks</Button>
+      <FormError error={run.error} />
+      {result && <div className="space-y-2 text-xs"><p>{result.summary}</p><p className="text-muted">{result.scopeNote}</p>{result.findings.map((finding)=><div key={finding.code} className="rounded bg-surface-2 p-2"><strong>{finding.severity} · {finding.title}</strong><p className="mt-1">{finding.description}</p></div>)}</div>}
+    </div>
+  );
+}
+
 export default function DeepScanAccessPage() {
   const qc = useQueryClient();
   const requests = useQuery({
@@ -143,6 +174,7 @@ export default function DeepScanAccessPage() {
                   <div className="flex flex-wrap gap-2">
                     {modules.map((module) => <Badge key={module}>{module.replaceAll('_', ' ')}</Badge>)}
                   </div>
+                  {modules.includes('API_SECURITY') && <ApiAuthzTestPanel requestId={item.id} />}
                   {canRunAssessment ? (
                     <div className="flex flex-wrap items-center gap-3">
                       <Button
