@@ -23,8 +23,47 @@ const MODULES = [
 
 type RequestItem = {
   id: string; companyName: string; websiteUrl: string; websiteHost: string; status: string;
-  requestedModules: string[]; createdAt: string; expiresAt: string | null; reviewNotes: string | null;
+  requestedModules: string[]; approvedModules?: string[] | null; createdAt: string; expiresAt: string | null; reviewNotes: string | null;
 };
+
+
+function DeepScanRequestCard({ item, timeZone }: { item: RequestItem; timeZone: string }) {
+  const qc = useQueryClient();
+  const runs = useQuery({
+    queryKey: ['deep-scan-runs', item.id],
+    queryFn: () => api<{ items: Array<{id:string;status:string;results?: {summary?:string;testedParameters?:number;requestsSent?:number;findings?:Array<{code:string;title:string;severity:string;description:string;recommendation:string}>};error?:string}> }>(`/deep-scan-requests/${item.id}/runs`),
+    refetchInterval: (q) => q.state.data?.items.some((r) => r.status === 'RUNNING') ? 2000 : false,
+  });
+  const run = useMutation({
+    mutationFn: () => api(`/deep-scan-requests/${item.id}/run`, { method: 'POST' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['deep-scan-runs', item.id] }),
+  });
+  return (
+    <div className="rounded-lg border border-border p-3">
+      <div className="flex items-center justify-between gap-2"><span className="font-medium text-fg">{item.companyName}</span><Badge tone={item.status === 'APPROVED' ? 'ok' : item.status === 'REJECTED' ? 'danger' : 'warn'}>{item.status.replaceAll('_', ' ')}</Badge></div>
+      <p className="mt-1 break-all font-mono text-xs text-muted">{item.websiteUrl}</p>
+      <p className="mt-2 text-xs text-muted">{item.requestedModules.length} modules · Submitted {formatDateTime(item.createdAt, timeZone)}</p>
+      {item.expiresAt && <p className="text-xs text-muted">Access expires {formatDateTime(item.expiresAt, timeZone)}</p>}
+      {item.reviewNotes && <p className="mt-2 text-sm text-muted">{item.reviewNotes}</p>}
+      {item.status === 'APPROVED' && item.approvedModules?.includes('SQL_INJECTION_SAFE') && (
+        <div className="mt-3 border-t border-border pt-3">
+          <Button size="sm" onClick={() => run.mutate()} loading={run.isPending}>Run approved SQL injection checks</Button>
+          <FormError error={run.error} />
+          {runs.data?.items.map((r) => (
+            <div key={r.id} className="mt-3 rounded-lg bg-surface-2 p-3">
+              <div className="flex items-center justify-between"><span className="text-xs font-medium">SQL injection assessment</span><Badge tone={r.status === 'COMPLETED' ? 'ok' : r.status === 'FAILED' ? 'danger' : 'warn'}>{r.status}</Badge></div>
+              {r.error && <p className="mt-2 text-xs text-danger">{r.error}</p>}
+              {r.results && <>
+                <p className="mt-2 text-xs text-muted">{r.results.summary} · {r.results.testedParameters ?? 0} parameters · {r.results.requestsSent ?? 0} requests</p>
+                {r.results.findings?.length ? r.results.findings.map((finding, i) => <div key={finding.code + i} className="mt-2 border-t border-border pt-2"><div className="flex flex-wrap items-center gap-2"><Badge tone={finding.severity === 'HIGH' ? 'danger' : 'warn'}>{finding.severity}</Badge><span className="text-sm font-medium">{finding.title}</span></div><p className="mt-1 text-xs text-muted">{finding.description}</p><p className="mt-1 text-xs"><strong>Fix:</strong> {finding.recommendation}</p></div>) : <p className="mt-2 text-xs text-muted">No SQL injection indicators were detected in the tested public GET parameters. This does not prove all backend inputs are safe.</p>}
+              </>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function DeepScanAccessPage() {
   const { org, timeZone } = useSession();
@@ -108,15 +147,7 @@ export default function DeepScanAccessPage() {
         <Card>
           <CardHeader><CardTitle className="flex items-center gap-2"><ShieldCheck className="size-4" /> Your requests</CardTitle><CardDescription>Approval is linked to the exact website scope, selected modules and expiry date.</CardDescription></CardHeader>
           <CardContent className="space-y-3">
-            {requests.isLoading ? <p className="text-sm text-muted">Loading requests…</p> : requests.isError ? <FormError error={requests.error} /> : !requests.data?.items.length ? <EmptyState icon={FileCheck2} title="No requests yet" description="Submit your first deep scan request." /> : requests.data.items.map((item) => (
-              <div key={item.id} className="rounded-lg border border-border p-3">
-                <div className="flex items-center justify-between gap-2"><span className="font-medium text-fg">{item.companyName}</span><Badge tone={item.status === 'APPROVED' ? 'ok' : item.status === 'REJECTED' ? 'danger' : 'warn'}>{item.status.replaceAll('_', ' ')}</Badge></div>
-                <p className="mt-1 break-all font-mono text-xs text-muted">{item.websiteUrl}</p>
-                <p className="mt-2 text-xs text-muted">{item.requestedModules.length} modules · Submitted {formatDateTime(item.createdAt, timeZone)}</p>
-                {item.expiresAt && <p className="text-xs text-muted">Access expires {formatDateTime(item.expiresAt, timeZone)}</p>}
-                {item.reviewNotes && <p className="mt-2 text-sm text-muted">{item.reviewNotes}</p>}
-              </div>
-            ))}
+            {requests.isLoading ? <p className="text-sm text-muted">Loading requests…</p> : requests.isError ? <FormError error={requests.error} /> : !requests.data?.items.length ? <EmptyState icon={FileCheck2} title="No requests yet" description="Submit your first deep scan request." /> : requests.data.items.map((item) => <DeepScanRequestCard key={item.id} item={item} timeZone={timeZone} />))}
           </CardContent>
         </Card>
       </div>
