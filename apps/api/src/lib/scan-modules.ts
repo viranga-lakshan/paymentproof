@@ -294,8 +294,8 @@ export async function dnsModule(host: string): Promise<ScanModule> {
   }
   const txt = (data.txt as string[][]) ?? [];
   const dmarc = (data.dmarc as string[][]) ?? [];
-  const spfRecords = txt.map((r) => r.join('').trim()).filter((r) => /^v=spf1\\b/i.test(r));
-  const dmarcRecords = dmarc.map((r) => r.join('').trim()).filter((r) => /^v=dmarc1\\b/i.test(r));
+  const spfRecords = txt.map((r) => r.join('').trim()).filter((r) => /^v=spf1\b/i.test(r));
+  const dmarcRecords = dmarc.map((r) => r.join('').trim()).filter((r) => /^v=dmarc1\b/i.test(r));
   const hasSpf = spfRecords.length > 0;
   const hasDmarc = dmarcRecords.length > 0;
   if (spfRecords.length > 1) {
@@ -309,7 +309,7 @@ export async function dnsModule(host: string): Promise<ScanModule> {
       evidence: { recordCount: spfRecords.length },
     });
   }
-  if (spfRecords.some((r) => /\\+all(?:\\s|$)/i.test(r))) {
+  if (spfRecords.some((r) => /\+all(?:\s|$)/i.test(r))) {
     findings.push({
       code: 'SPF_PERMISSIVE_ALL',
       title: 'SPF policy ends with +all',
@@ -319,7 +319,7 @@ export async function dnsModule(host: string): Promise<ScanModule> {
       recommendation: 'Replace +all with an appropriate restrictive qualifier such as ~all during rollout or -all once all legitimate senders are included.',
     });
   }
-  if (hasDmarc && dmarcRecords.some((r) => /(?:^|;)\\s*p\\s*=\\s*none(?:;|$)/i.test(r))) {
+  if (hasDmarc && dmarcRecords.some((r) => /(?:^|;)\s*p\s*=\s*none(?:;|$)/i.test(r))) {
     findings.push({
       code: 'DMARC_MONITOR_ONLY',
       title: 'DMARC policy is monitoring-only',
