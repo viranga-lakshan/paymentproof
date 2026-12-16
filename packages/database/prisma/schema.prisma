@@ -245,6 +245,7 @@ model Organization {
   subscription   Subscription?
   publicScans    PublicScan[]
   deepScanRequests DeepScanRequest[]
+  deepScanRuns DeepScanRun[]
   labMerchants   LabMerchant[]
 }
 
@@ -824,8 +825,27 @@ model DeepScanRequest {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   requestedBy  User         @relation("DeepScanRequestRequester", fields: [requestedById], references: [id], onDelete: Restrict)
   approvedBy   User?        @relation("DeepScanRequestApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  runs         DeepScanRun[]
 
   @@index([organizationId, createdAt])
   @@index([status, createdAt])
   @@index([websiteHost])
+}
+
+
+model DeepScanRun {
+  id             String   @id @db.Uuid
+  requestId      String   @db.Uuid
+  organizationId String   @db.Uuid
+  status         String   @default("RUNNING") @db.VarChar(16)
+  results        Json?
+  error          String?
+  startedAt      DateTime @default(now()) @db.Timestamptz(3)
+  completedAt    DateTime? @db.Timestamptz(3)
+
+  request      DeepScanRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, startedAt])
+  @@index([requestId, startedAt])
 }
