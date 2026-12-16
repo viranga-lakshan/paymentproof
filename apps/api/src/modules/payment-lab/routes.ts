@@ -2,6 +2,7 @@ import { prisma } from '@paymentproof/database';
 import { Router } from 'express';
 import { audit } from '../../lib/audit';
 import { tenant } from '../../lib/context';
+import { notFound } from '../../lib/errors';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
 import { parse } from '../../lib/validate';
 import { z } from 'zod';
