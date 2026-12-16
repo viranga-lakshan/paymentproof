@@ -15,17 +15,6 @@ import { publicScanLimiter } from '../../middleware/rate-limit';
 
 export const deepScanRequestsRouter = Router();
 const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL'] as const;
-const requestSchema = z.object({
-  companyName: z.string().trim().min(2).max(200),
-  contactName: z.string().trim().min(2).max(150),
-  contactEmail: z.email().trim().toLowerCase().max(254),
-  websiteUrl: httpUrlSchema,
-  requestedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
-  requestedModules: z.array(z.enum(modules)).min(1).max(modules.length),
-  documentEmailSent: z.literal(true, { error: 'Send the company authorization documents to the review team before submitting.' }),
-  documentReference: z.string().trim().max(500).optional(),
-  notes: z.string().trim().max(4000).optional(),
-});
 const approvalSchema = z.object({
   documentsReceived: z.literal(true),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
