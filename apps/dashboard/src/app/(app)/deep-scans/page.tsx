@@ -47,6 +47,7 @@ type DeepScanRun = {
   error: string | null;
   startedAt: string;
   completedAt: string | null;
+  retestOfRunId?: string | null;
 };
 
 function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
@@ -77,6 +78,14 @@ export default function DeepScanAccessPage() {
     },
   });
 
+  const retestRun = useMutation({
+    mutationFn: (runId: string) =>
+      api<{ run: { id: string; status: string; retestOfRunId: string } }>(`/deep-scan-requests/runs/${runId}/retest`, { method: 'POST', body: {} }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] });
+    },
+  });
+
   const approved = requests.data?.items.filter(
     (item) => item.status === 'APPROVED' && Boolean(item.expiresAt) && new Date(item.expiresAt!).getTime() > Date.now(),
   ) ?? [];
@@ -91,6 +100,7 @@ export default function DeepScanAccessPage() {
       <FormError error={requests.error} />
       <FormError error={runs.error} />
       <FormError error={startRun.error} />
+      <FormError error={retestRun.error} />
 
       {approved.length === 0 && !requests.isLoading ? (
         <Card>
@@ -157,8 +167,14 @@ export default function DeepScanAccessPage() {
                             <div className="flex items-center gap-2 text-xs text-muted">
                               <Clock3 className="size-3.5" />
                               {new Date(run.startedAt).toLocaleString()}
+                              {run.retestOfRunId && <span>· Retest of {run.retestOfRunId.slice(0, 8)}</span>}
                             </div>
-                            <Badge tone={statusTone(run.status)}>{run.status}</Badge>
+                            <div className="flex items-center gap-2">
+                              <Badge tone={statusTone(run.status)}>{run.status}</Badge>
+                              {run.status === 'COMPLETED' && !activeRun && canRunAssessment && (
+                                <Button size="sm" variant="secondary" loading={retestRun.isPending && retestRun.variables === run.id} disabled={retestRun.isPending} onClick={() => retestRun.mutate(run.id)}>Retest</Button>
+                              )}
+                            </div>
                           </div>
                           {run.error && <p className="text-sm text-danger">{run.error}</p>}
                           {run.results && (
