@@ -45,7 +45,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n');
     throw new Error(`Invalid environment configuration:\n${issues}`);
   }
-  if (parsed.data.NODE_ENV === 'production' && parsed.data.SSRF_CALLBACK_BASE_URL && !parsed.data.SSRF_CALLBACK_BASE_URL.startsWith('https://')) {\n    throw new Error('SSRF_CALLBACK_BASE_URL must use HTTPS in production');\n  }\n  if (parsed.data.NODE_ENV === 'production' && parsed.data.ALLOW_LOCAL_LAB) {
+  if (parsed.data.NODE_ENV === 'production' && parsed.data.SSRF_CALLBACK_BASE_URL && !parsed.data.SSRF_CALLBACK_BASE_URL.startsWith('https://')) {
+    throw new Error('SSRF_CALLBACK_BASE_URL must use HTTPS in production');
+  }
+  if (parsed.data.NODE_ENV === 'production' && parsed.data.ALLOW_LOCAL_LAB) {
     // Lab mode relaxes private-network egress; refuse to boot a public deployment with it.
     throw new Error('ALLOW_LOCAL_LAB must be false when NODE_ENV=production');
   }
