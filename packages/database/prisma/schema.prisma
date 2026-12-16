@@ -198,6 +198,8 @@ model User {
   apiKeysCreated    APIKey[]
   reportsGenerated  Report[]
   publicScans       PublicScan[]
+  deepScanRequestsRequested DeepScanRequest[] @relation("DeepScanRequestRequester")
+  deepScanRequestsApproved DeepScanRequest[] @relation("DeepScanRequestApprover")
 }
 
 model Session {
@@ -242,6 +244,7 @@ model Organization {
   integrations   Integration[]
   subscription   Subscription?
   publicScans    PublicScan[]
+  deepScanRequests DeepScanRequest[]
   labMerchants   LabMerchant[]
 }
 
@@ -787,4 +790,42 @@ model Subscription {
   updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+
+// ───────────────────── Manual deep-scan access review ─────────────────────
+// Requests are submitted by an organization and reviewed by a PaymentProof
+// platform administrator after company documents are received by email.
+model DeepScanRequest {
+  id                 String   @id @db.Uuid
+  organizationId     String   @db.Uuid
+  requestedById      String   @db.Uuid
+  companyName        String   @db.VarChar(200)
+  contactName        String   @db.VarChar(150)
+  contactEmail       String   @db.VarChar(254)
+  websiteUrl         String   @db.VarChar(2048)
+  websiteHost        String   @db.VarChar(253)
+  requestedScope     Json
+  requestedModules   Json
+  documentEmailSent  Boolean  @default(false)
+  documentReference  String?  @db.VarChar(500)
+  documentsReceived  Boolean  @default(false)
+  reviewNotes        String?
+  status             String   @default("PENDING_REVIEW") @db.VarChar(24)
+  approvedScope      Json?
+  approvedModules    Json?
+  approvedById       String?  @db.Uuid
+  approvedAt         DateTime? @db.Timestamptz(3)
+  expiresAt          DateTime? @db.Timestamptz(3)
+  rejectedAt         DateTime? @db.Timestamptz(3)
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestedBy  User         @relation("DeepScanRequestRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  approvedBy   User?        @relation("DeepScanRequestApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([status, createdAt])
+  @@index([websiteHost])
 }
