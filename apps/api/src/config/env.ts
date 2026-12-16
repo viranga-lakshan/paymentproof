@@ -30,7 +30,7 @@ const schema = z.object({
   SSRF_CALLBACK_BASE_URL: z.preprocess((v) => v === '' ? undefined : v, z.string().url().optional()),
   DB_METADATA_ALLOWED_HOSTS: z.string().default('').transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
   STRIPE_SECRET_KEY: z.preprocess((v) => v === '' ? undefined : v, z.string().startsWith('sk_test_').optional()),
-  STRIPE_WEBHOOK_SECRET: z.preprocess((v) => v === '' ? undefined : v, z.string().min(16).optional()),
+  STRIPE_WEBHOOK_SECRET: z.preprocess((v) => v === '' ? undefined : v, z.string().startsWith('whsec_').optional()),
   PAYHERE_MERCHANT_ID: z.preprocess((v) => v === '' ? undefined : v, z.string().min(1).optional()),
   PAYHERE_MERCHANT_SECRET: z.preprocess((v) => v === '' ? undefined : v, z.string().min(1).optional()),
   PAYHERE_NOTIFY_URL: z.preprocess((v) => v === '' ? undefined : v, z.string().url().optional()),
