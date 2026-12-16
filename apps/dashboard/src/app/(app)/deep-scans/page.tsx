@@ -188,6 +188,8 @@ export default function DeepScanAccessPage() {
             const canRunAssessment = sqlApproved || xssApproved || ssrfApproved;
             const activeRun = runItems.find((run) => run.requestId === item.id && (run.status === 'QUEUED' || run.status === 'RUNNING'));
             const itemRuns = runItems.filter((run) => run.requestId === item.id);
+            const apiRetestParentId = itemRuns.find((run) => run.results?.module === 'api_authz_read_only')?.id;
+            const databaseRetestParentId = itemRuns.find((run) => run.results?.module === 'database_metadata_readonly')?.id;
             return (
               <Card key={item.id}>
                 <CardHeader>
@@ -208,8 +210,8 @@ export default function DeepScanAccessPage() {
                   <div className="flex flex-wrap gap-2">
                     {modules.map((module) => <Badge key={module}>{module.replaceAll('_', ' ')}</Badge>)}
                   </div>
-                  {modules.includes('API_SECURITY') && <ApiAuthzTestPanel requestId={item.id} retestOfRunId={itemRuns[0]?.id} />}
-                  {modules.includes('DATABASE_METADATA') && <DatabaseMetadataPanel requestId={item.id} retestOfRunId={itemRuns[0]?.id} />}
+                  {modules.includes('API_SECURITY') && <ApiAuthzTestPanel requestId={item.id} retestOfRunId={apiRetestParentId} />}
+                  {modules.includes('DATABASE_METADATA') && <DatabaseMetadataPanel requestId={item.id} retestOfRunId={databaseRetestParentId} />}
                   {canRunAssessment ? (
                     <div className="flex flex-wrap items-center gap-3">
                       <Button
@@ -248,7 +250,7 @@ export default function DeepScanAccessPage() {
                               {reportIds[run.id] && (
                                 <a className="text-xs font-medium text-primary underline underline-offset-4" href={`/api/v1/deep-scan-requests/reports/${reportIds[run.id]}.pdf`}>Download PDF (SHA-256 integrity hash)</a>
                               )}
-                              {run.status === 'COMPLETED' && !activeRun && canRunAssessment && (
+                              {run.status === 'COMPLETED' && run.results?.module === 'deep_security_assessment' && !activeRun && canRunAssessment && (
                                 <Button size="sm" variant="secondary" loading={retestRun.isPending && retestRun.variables === run.id} disabled={retestRun.isPending} onClick={() => retestRun.mutate(run.id)}>Retest</Button>
                               )}
                             </div>
