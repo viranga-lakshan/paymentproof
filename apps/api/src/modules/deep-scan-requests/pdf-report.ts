@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 function pdfEscape(value: string): string {
-  return value.replace(/\\\\/g, '\\\\\\\\').replace(/\\(/g, '\\\\(').replace(/\\)/g, '\\\\)').replace(/[^\\x20-\\x7E]/g, '?');
+  return value.replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)').replace(/[^\x20-\x7E]/g, '?');
 }
 
 /** Small dependency-free PDF renderer for redacted assessment summaries. */
