@@ -1,8 +1,14 @@
 # PaymentProof
 
-Authorized security assessment platform for e-commerce payment flows. PaymentProof helps website owners and authorized testers find out whether their checkout, webhook, order-state and fulfilment logic can be made to treat an unpaid order as paid, and produces evidence plus remediation guidance.
+PaymentProof is a website security assessment platform for software development companies and e-commerce teams. It helps teams check a live website before or after launch, identify observable security risks, and receive evidence with practical remediation guidance.
 
-> **Authorization first.** Nothing is tested until the domain owner has proven control (DNS TXT or well-known file), an approver with MFA has signed an authorization record, and an assessment with explicit scope, methods and time window has been approved. Public observations are never presented as confirmed backend vulnerabilities.
+## Product workflow
+
+- **Part A — Public website scan:** Enter a public live website URL and run a passive, read-only inspection. No DNS TXT verification, verification file, website-owner approval, or separate assessment approval is required for this scan.
+- **Part B — Deep payment testing:** Test payment and order-processing logic in a controlled sandbox, staging environment, or lab. This is separate from the public scan and retains its explicit authorization and safety controls.
+- **Part C — Software-company website review:** Software teams use Part A on websites they build or maintain, before launch and after deployment. They can review the risk score, findings, severity, evidence, and recommended fixes, then scan again after remediation.
+
+**Important:** The no-website-verification workflow applies to passive public observations only. Users still sign in to PaymentProof, and scans remain isolated to their organization. The scanner does not log in to a target, submit forms, place orders, access private backend resources, or prove an internal vulnerability.
 
 ## Status
 
@@ -10,7 +16,7 @@ Authorized security assessment platform for e-commerce payment flows. PaymentPro
 |---|---|---|
 | 1 | Monorepo, API, database, auth (sessions, MFA, lockout), organizations, RBAC, dashboard foundation | **Done, tested** |
 | 2 | Targets, domain verification, authorization records, assessment scope & lifecycle | **Done, tested** |
-| 3 | Website scanner (HTTP, TLS, headers, cookies, JS inventory, checkout, provider detection) + BullMQ workers | Planned |
+| 3 | Public website scanner (HTTP, TLS, headers, cookies, JS inventory, checkout, provider detection) | Implemented baseline; durable worker queue remains planned |
 | 4 | Payment research lab (demo store, mock gateway, mock warehouse, PP-001…PP-012) | Planned |
 | 5 | Payment security engine, provider adapters (mock, Stripe test, PayHere sandbox) | Planned |
 | 6 | Evidence center, findings, risk scoring, PDF/JSON/CSV reports | Planned |
@@ -18,7 +24,7 @@ Authorized security assessment platform for e-commerce payment flows. PaymentPro
 | 8 | Hardening: Redis rate-limit store, nonce CSP, ESLint, extended regression suite | Planned |
 | 9 | Production deployment, monitoring (OpenTelemetry), backups | Partially scaffolded (Dockerfiles, Compose, Nginx, CI) |
 
-Sidebar entries for planned modules are visible but disabled and labelled with their phase. Assessments can be created, approved and started today. Their scan jobs are recorded as `QUEUED` and wait for the Phase 3 workers; no request is sent to a target until then.
+The public Website Scanner is available from the dashboard and runs independently of target registration, domain verification, and target approval. Deep payment assessments remain a separate controlled workflow; unfinished modules are labelled by phase.
 
 ## Quick start (no Docker)
 

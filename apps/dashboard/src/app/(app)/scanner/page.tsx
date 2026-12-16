@@ -66,17 +66,17 @@ export default function WebsiteScannerPage() {
   return (
     <>
       <PageHeader
-        title="Website Scanner & Public Source Inspector"
-        description="Crawl public pages, robots.txt, sitemap.xml, frontend JS/CSS/JSON/sourcemaps, and observable API references via read-only SSRF-safe requests."
+        title="Company Website Security Scanner"
+        description="Check a live website before or after launch. Review public security risks, exposed frontend assets, TLS, headers, cookies, and discoverable API references."
       />
 
       {can('publicscan.create') && (
         <Card className="mb-4">
           <CardHeader>
             <div>
-              <CardTitle>Start public website crawl &amp; inspection</CardTitle>
+              <CardTitle>Scan your company's live website</CardTitle>
               <CardDescription>
-                Passive read-only inspection only — never submits forms, places orders, or accesses protected server resources.
+                Enter the public URL and start immediately. No DNS verification, verification file, website-owner approval, or separate assessment approval is needed for this passive scan. PaymentProof sign-in and organization access still apply.
               </CardDescription>
             </div>
           </CardHeader>
@@ -91,7 +91,7 @@ export default function WebsiteScannerPage() {
               <div className="md:col-span-12">
                 <FormError error={runScan.error} />
               </div>
-              <Field id="scan-url" label="Public website URL" className="md:col-span-7">
+              <Field id="scan-url" label="Live website URL" className="md:col-span-7">
                 <Input
                   placeholder="https://shop.example.com"
                   value={url}
@@ -137,7 +137,7 @@ export default function WebsiteScannerPage() {
           ) : listQuery.isError ? (
             <ErrorState error={listQuery.error} onRetry={() => listQuery.refetch()} />
           ) : !listQuery.data?.items.length ? (
-            <EmptyState icon={Globe} title="No scans yet" description="Submit a public website URL above to generate an inventory and source report." />
+            <EmptyState icon={Globe} title="No scans yet" description="Enter your company website URL above to generate a security report." />
           ) : (
             <div className="divide-y divide-border">
               {listQuery.data.items.map((item) => (

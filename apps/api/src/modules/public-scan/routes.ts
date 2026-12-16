@@ -52,9 +52,11 @@ publicScanRouter.get('/:id', requirePermission('publicscan.view'), async (req, r
 });
 
 /**
- * Runs the passive public scanner against any public URL. Deliberately has no
- * Target/DomainVerification/AuthorizationRecord dependency: see engine.ts for
- * what it does and does not do.
+ * Part A / Part C: run a passive scan against a public live website URL.
+ * Website-owner verification and target/assessment approval are deliberately
+ * not required. SaaS authentication, organization isolation, application
+ * permissions, rate limits, and SSRF protections still apply. The scanner is
+ * read-only; see engine.ts for the exact observation boundary.
  */
 publicScanRouter.post('/', publicScanLimiter, requirePermission('publicscan.create'), async (req, res) => {
   const { user, org } = tenant(req);
@@ -67,9 +69,8 @@ publicScanRouter.post('/', publicScanLimiter, requirePermission('publicscan.crea
   } catch {
     throw unprocessable('INVALID_HOST', 'The website host name is not valid');
   }
-  // Local-lab exception mirrors Target domain verification's own ALLOW_LOCAL_LAB
-  // allow-list: off by default, asserted off in production, and scoped to the
-  // exact configured host — never a general bypass of the public-domain rule.
+  // Local-lab exception is for development fixtures only. Public company
+  // websites need no target registration or website-owner verification.
   if (!isLabHostAllowed(host)) {
     if (ipaddr.isValid(host)) throw unprocessable('IP_TARGET_NOT_ALLOWED', 'Enter a domain name, not an IP address');
     if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || !host.includes('.')) {
