@@ -15,6 +15,14 @@ export function renderAssessmentPdf(input: {
   summary: string;
   scopeNote: string;
   moduleStatuses?: Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>;
+  apiGraphqlAssessment?: {
+    discoveryStats?: { totalEndpoints?: number; restEndpoints?: number; graphqlEndpoints?: number; openApiSpecsFound?: number; publicDocsFound?: number; deprecatedVersionsFound?: number };
+    inventory?: Array<{ endpoint: string; version?: string; methods?: string[]; authRequirement?: string; discoverySource?: string }>;
+    graphqlResults?: Array<{ endpoint: string; introspectionEnabled?: boolean; ideExposed?: boolean; fieldSuggestionsEnabled?: boolean; batchQueriesAccepted?: boolean; typeCount?: number; queryCount?: number; mutationCount?: number; sensitiveFieldNames?: string[] }>;
+    notTestedChecks?: Array<{ check: string; reason: string }>;
+    coverageNote?: string;
+    limitationsNote?: string;
+  };
   findings: Array<Record<string, unknown>>;
 }): { bytes: Buffer; sha256: string } {
   const confirmed = input.findings.filter((f) => String(f.classification ?? '').toUpperCase() === 'CONFIRMED' || (String(f.confidence ?? '').toUpperCase() === 'HIGH' && String(f.severity ?? '').toUpperCase() !== 'INFORMATIONAL'));
@@ -46,6 +54,36 @@ export function renderAssessmentPdf(input: {
     }
     lines.push('');
   }
+  if (input.apiGraphqlAssessment) {
+    const ag = input.apiGraphqlAssessment;
+    lines.push('ADVANCED API & GRAPHQL SECURITY ASSESSMENT');
+    if (ag.discoveryStats) {
+      lines.push(
+        `Discovery Stats: Total=${ag.discoveryStats.totalEndpoints ?? 0}, REST=${ag.discoveryStats.restEndpoints ?? 0}, GraphQL=${ag.discoveryStats.graphqlEndpoints ?? 0}, OpenAPI=${ag.discoveryStats.openApiSpecsFound ?? 0}, Deprecated=${ag.discoveryStats.deprecatedVersionsFound ?? 0}`,
+      );
+    }
+    if (ag.inventory && ag.inventory.length > 0) {
+      lines.push(`REST & API Inventory (${ag.inventory.length} endpoint(s)):`);
+      for (const ep of ag.inventory.slice(0, 25)) {
+        lines.push(`  - [${(ep.methods ?? ['GET']).join(',')}] ${ep.endpoint} (v=${ep.version ?? 'unversioned'}, auth=${ep.authRequirement ?? 'UNKNOWN'}, src=${ep.discoverySource ?? 'discovery'})`);
+      }
+    }
+    if (ag.graphqlResults && ag.graphqlResults.length > 0) {
+      lines.push(`GraphQL Discovery (${ag.graphqlResults.length} endpoint(s)):`);
+      for (const gql of ag.graphqlResults) {
+        lines.push(`  - ${gql.endpoint}: introspection=${Boolean(gql.introspectionEnabled)}, ide=${Boolean(gql.ideExposed)}, suggestions=${Boolean(gql.fieldSuggestionsEnabled)}, batching=${Boolean(gql.batchQueriesAccepted)}, types=${gql.typeCount ?? 0}, queries=${gql.queryCount ?? 0}, mutations=${gql.mutationCount ?? 0}`);
+      }
+    }
+    if (ag.notTestedChecks && ag.notTestedChecks.length > 0) {
+      lines.push('Not-Tested Checks:');
+      for (const nt of ag.notTestedChecks) {
+        lines.push(`  - [NOT_TESTED] ${nt.check}: ${nt.reason}`);
+      }
+    }
+    if (ag.coverageNote) lines.push(`Coverage: ${ag.coverageNote}`);
+    if (ag.limitationsNote) lines.push(`Limitations: ${ag.limitationsNote}`);
+    lines.push('');
+  }
   const appendSection = (heading: string, items: Array<Record<string, unknown>>) => {
     lines.push(`${heading} (${items.length})`);
     if (items.length === 0) {
@@ -54,9 +92,13 @@ export function renderAssessmentPdf(input: {
       return;
     }
     for (const [index, finding] of items.entries()) {
+      const occ = Number(finding.occurrenceCount ?? 1);
       lines.push(
-        `${index + 1}. [${String(finding.severity ?? 'UNRATED')} | ${String(finding.confidence ?? 'MEDIUM')}] ${String(finding.title ?? finding.code ?? 'Finding')}`,
+        `${index + 1}. [${String(finding.severity ?? 'UNRATED')} | ${String(finding.confidence ?? 'MEDIUM')}] ${String(finding.title ?? finding.code ?? 'Finding')}${occ > 1 ? ` (grouped x${occ})` : ''}`,
+        ...(finding.endpoint ? [`Endpoint: ${String(finding.method ?? 'GET')} ${String(finding.endpoint)}`] : []),
         String(finding.description ?? ''),
+        ...(finding.technicalImpact ? [`Impact: ${String(finding.technicalImpact)}`] : []),
+        ...(finding.reproduction ? [`Reproduction: ${String(finding.reproduction)}`] : []),
         `Recommendation: ${String(finding.recommendation ?? 'Manual review required.')}`,
         '',
       );
