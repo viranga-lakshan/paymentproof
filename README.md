@@ -29,6 +29,10 @@ The public Website Scanner is available from the dashboard and runs independentl
 
 Recent security-engine improvements on this branch include stricter HSTS/CSP posture checks, correct DMARC lookup at `_dmarc.<domain>`, SPF duplicate/permissive-policy indicators, heuristic same-asset XSS source/sink correlation, and atomic mock payment settlement with database-backed event and transaction uniqueness. The branch also includes a leased PostgreSQL deep-scan queue and a dashboard for approved SQL assessments and stored results. A separately requested and approved reflected-input module uses only an inert custom HTML element. SSRF verification sends a unique external callback URL only to eligible public GET parameters and never probes private/internal addresses. Live API authorization checks use three read-only GET requests and owner-provided two-tenant test tokens; PostgreSQL metadata review is catalog-only, TLS-only and host-allowlisted. Deep-scan PDF snapshots are stored with SHA-256 integrity hashes, and retests track new/persistent/resolved finding codes. Stripe and PayHere integrations are sandbox-only. These are code changes only; no tests, builds, typechecks, migrations or live target scans have been run for this update.
 
+## Deployment
+
+See [`documentation/deployment-checklist.md`](documentation/deployment-checklist.md) for production environment variables, HTTPS callback/webhook URLs, sandbox credentials, reverse-proxy requirements, database migration precautions, and the remaining staging validation checklist. Deployment is not complete until the operator supplies and configures these values on the hosting environment.
+
 ## Quick start (no Docker)
 
 Requirements: Node.js ≥ 20.19, npm ≥ 10. PostgreSQL runs from npm-provided binaries, so no database install is needed.
