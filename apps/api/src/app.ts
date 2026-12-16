@@ -15,6 +15,7 @@ import { deepScanRequestsRouter } from './modules/deep-scan-requests/routes';
 import { organizationsRouter } from './modules/organizations/routes';
 import { paymentLabRouter } from './modules/payment-lab/routes';
 import { publicScanRouter } from './modules/public-scan/routes';
+import { ssrfCallbackRouter } from './modules/ssrf-callback/routes';
 import { usersRouter } from './modules/users/routes';
 
 export function createApp(): Express {
@@ -52,6 +53,8 @@ export function createApp(): Express {
   app.use('/api', globalLimiter);
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
+  // Blind SSRF callbacks are authenticated by a high-entropy one-time token, not browser cookies.
+  app.use('/api/v1/ssrf-callback', ssrfCallbackRouter);
   app.use('/api', csrfProtection);
   app.use('/api', loadSession);
 
