@@ -116,7 +116,10 @@ organizationsRouter.post('/:orgId/members', requireOrg, requirePermission('team.
   res.status(201).json({ member: { id: member.id, role: member.roleKey } });
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 organizationsRouter.patch('/:orgId/members/:memberId', requireOrg, requirePermission('team.manage'), requireMfa, async (req, res) => {
+  if (!UUID_RE.test(req.params.memberId)) throw notFound('Member');
   const { org } = tenant(req);
   const input = parse(updateMemberSchema, req.body);
   const member = await prisma.organizationMember.findFirst({ where: { id: req.params.memberId, organizationId: org.id } });
@@ -131,6 +134,7 @@ organizationsRouter.patch('/:orgId/members/:memberId', requireOrg, requirePermis
 });
 
 organizationsRouter.delete('/:orgId/members/:memberId', requireOrg, requirePermission('team.manage'), requireMfa, async (req, res) => {
+  if (!UUID_RE.test(req.params.memberId)) throw notFound('Member');
   const { org } = tenant(req);
   const member = await prisma.organizationMember.findFirst({ where: { id: req.params.memberId, organizationId: org.id } });
   if (!member) throw notFound('Member');

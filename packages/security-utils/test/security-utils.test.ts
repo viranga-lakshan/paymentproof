@@ -204,6 +204,16 @@ describe('safeFetch against a local server', () => {
     expect(res.truncated).toBe(true);
     expect(res.body.length).toBe(1000);
   });
+
+  it('returns 3xx responses directly without following when followRedirects is false', async () => {
+    const res = await safeFetch(
+      `http://localhost:${port}/redirect-out`,
+      { allowedHostPatterns: ['localhost'], allowPrivateNetworks: true },
+      { followRedirects: false, maxRedirects: 0 },
+    );
+    expect(res.status).toBe(302);
+    expect(res.redirects).toHaveLength(0);
+  });
 });
 
 describe('crypto helpers', () => {

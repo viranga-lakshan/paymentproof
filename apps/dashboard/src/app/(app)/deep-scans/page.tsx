@@ -7,7 +7,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState, FormError, PageHeader } from '@/components/ui/feedback';
-import { api } from '@/lib/api';
+import { useSession } from '@/hooks/session';
+import { ApiError, api } from '@/lib/api';
 
 type DeepScanRequest = {
   id: string;
@@ -24,9 +25,18 @@ type SqlFinding = {
   title: string;
   severity: string;
   confidence: string;
+  classification?: 'CONFIRMED' | 'POTENTIAL' | 'INFORMATIONAL' | string;
   description: string;
   recommendation: string;
   evidence: Record<string, string | number | boolean>;
+};
+
+type ModuleStatusItem = {
+  module: string;
+  label: string;
+  status: 'COMPLETED' | 'CONFIGURATION_MISSING' | 'NOT_TESTED' | 'FAILED' | string;
+  summary: string;
+  findingCount: number;
 };
 
 type SqlRunResult = {
@@ -36,6 +46,7 @@ type SqlRunResult = {
   testedParameters: number;
   requestsSent: number;
   tested: Array<Record<string, string | number>>;
+  moduleStatuses?: ModuleStatusItem[];
   findings: SqlFinding[];
   callbackIds?: string[];
   findingDelta?: { new: string[]; persistent: string[]; resolved: string[] };
@@ -53,6 +64,12 @@ type DeepScanRun = {
   ssrfCallbacks?: Array<{ id: string; hitCount: number; firstSeenAt: string | null; lastSeenAt: string | null; expiresAt: string }>;
 };
 
+function moduleStatusTone(status: string): 'ok' | 'danger' | 'warn' | 'neutral' {
+  if (status === 'COMPLETED' || status === 'READY') return 'ok';
+  if (status === 'FAILED' || status === 'ERROR') return 'danger';
+  if (status === 'CONFIGURATION_MISSING' || status === 'NOT_VERIFIED' || status === 'RUNNING') return 'warn';
+  return 'neutral';
+}
 function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
   if (status === 'COMPLETED') return 'ok';
   if (status === 'FAILED') return 'danger';
@@ -60,7 +77,14 @@ function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
   return 'accent';
 }
 
-function DatabaseMetadataPanel({ requestId, retestOfRunId }: { requestId: string; retestOfRunId?: string }) {
+function findingTone(severity: string): 'danger' | 'warn' | 'info' | 'neutral' {
+  if (severity === 'CRITICAL' || severity === 'HIGH') return 'danger';
+  if (severity === 'MEDIUM') return 'warn';
+  if (severity === 'LOW') return 'info';
+  return 'neutral';
+}
+
+function DatabaseMetadataPanel({ requestId, orgId, retestOfRunId }: { requestId: string; orgId: string; retestOfRunId?: string }) {
   const qc = useQueryClient();
   const [connectionString, setConnectionString] = React.useState('');
   const [saved, setSaved] = React.useState(false);
@@ -71,7 +95,7 @@ function DatabaseMetadataPanel({ requestId, retestOfRunId }: { requestId: string
   });
   const run = useMutation({
     mutationFn: () => api<{ run: { results: NonNullable<typeof result> } }>(`/deep-scan-requests/${requestId}/database-metadata-review`, { method: 'POST', body: { retestOfRunId } }),
-    onSuccess: async (response) => { setResult(response.run.results); await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] }); },
+    onSuccess: async (response) => { setResult(response.run.results); await qc.invalidateQueries({ queryKey: ['deep-scan-runs', orgId] }); },
   });
   return (
     <div className="space-y-3 rounded-lg border border-border p-3">
@@ -88,20 +112,20 @@ function DatabaseMetadataPanel({ requestId, retestOfRunId }: { requestId: string
   );
 }
 
-function ApiAuthzTestPanel({ requestId, retestOfRunId }: { requestId: string; retestOfRunId?: string }) {
+function ApiAuthzTestPanel({ requestId, orgId, retestOfRunId }: { requestId: string; orgId: string; retestOfRunId?: string }) {
   const qc = useQueryClient();
   const [unauthenticatedPath, setUnauthenticatedPath] = React.useState('/api/me');
   const [ownerResourcePath, setOwnerResourcePath] = React.useState('');
   const [crossTenantResourcePath, setCrossTenantResourcePath] = React.useState('');
   const [ownerBearerToken, setOwnerBearerToken] = React.useState('');
   const [otherTenantBearerToken, setOtherTenantBearerToken] = React.useState('');
-  const [result, setResult] = React.useState<{ results: { summary: string; scopeNote: string; findings: Array<{ code: string; title: string; severity: string; description: string }> } } | null>(null);
+  const [result, setResult] = React.useState<{ summary: string; scopeNote: string; findings: Array<{ code: string; title: string; severity: string; description: string }> } | null>(null);
   const run = useMutation({
-    mutationFn: () => api<{ run: { results: NonNullable<typeof result>['results'] } }>(`/deep-scan-requests/${requestId}/api-authz-test`, {
+    mutationFn: () => api<{ run: { results: NonNullable<typeof result> } }>(`/deep-scan-requests/${requestId}/api-authz-test`, {
       method: 'POST',
       body: { unauthenticatedPath, ownerResourcePath, crossTenantResourcePath, ownerBearerToken, otherTenantBearerToken, retestOfRunId },
     }),
-    onSuccess: async (response) => { setResult(response.run.results); setOwnerBearerToken(''); setOtherTenantBearerToken(''); await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] }); },
+    onSuccess: async (response) => { setResult(response.run.results); setOwnerBearerToken(''); setOtherTenantBearerToken(''); await qc.invalidateQueries({ queryKey: ['deep-scan-runs', orgId] }); },
   });
   return (
     <div className="space-y-3 rounded-lg border border-border p-3">
@@ -121,14 +145,15 @@ function ApiAuthzTestPanel({ requestId, retestOfRunId }: { requestId: string; re
 }
 
 export default function DeepScanAccessPage() {
+  const { org } = useSession();
   const qc = useQueryClient();
   const [reportIds, setReportIds] = React.useState<Record<string, string>>({});
   const requests = useQuery({
-    queryKey: ['deep-scan-requests'],
+    queryKey: ['deep-scan-requests', org.id],
     queryFn: () => api<{ items: DeepScanRequest[] }>('/deep-scan-requests'),
   });
   const runs = useQuery({
-    queryKey: ['deep-scan-runs'],
+    queryKey: ['deep-scan-runs', org.id],
     queryFn: () => api<{ items: DeepScanRun[] }>('/deep-scan-requests/runs'),
     refetchInterval: (query) =>
       query.state.data?.items.some((item) => item.status === 'QUEUED' || item.status === 'RUNNING') ? 2500 : false,
@@ -138,7 +163,7 @@ export default function DeepScanAccessPage() {
     mutationFn: (requestId: string) =>
       api<{ run: { id: string; status: string } }>(`/deep-scan-requests/${requestId}/run`, { method: 'POST', body: {} }),
     onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] });
+      await qc.invalidateQueries({ queryKey: ['deep-scan-runs', org.id] });
     },
   });
 
@@ -147,11 +172,34 @@ export default function DeepScanAccessPage() {
     onSuccess: (response, runId) => setReportIds((current) => ({ ...current, [runId]: response.report.id })),
   });
 
+  const downloadReport = useMutation({
+    mutationFn: async (reportId: string) => {
+      const res = await fetch(`/api/v1/deep-scan-requests/reports/${reportId}.pdf`, {
+        credentials: 'same-origin',
+        headers: { 'x-organization-id': org.id },
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        const err = (text ? (JSON.parse(text) as { error?: { code?: string; message?: string } }) : undefined)?.error;
+        throw new ApiError(res.status, err?.code ?? 'HTTP_ERROR', err?.message ?? `Download failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = `paymentproof-report-${reportId}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+    },
+  });
+
   const retestRun = useMutation({
     mutationFn: (runId: string) =>
       api<{ run: { id: string; status: string; retestOfRunId: string } }>(`/deep-scan-requests/runs/${runId}/retest`, { method: 'POST', body: {} }),
     onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] });
+      await qc.invalidateQueries({ queryKey: ['deep-scan-runs', org.id] });
     },
   });
 
@@ -171,6 +219,7 @@ export default function DeepScanAccessPage() {
       <FormError error={startRun.error} />
       <FormError error={retestRun.error} />
       <FormError error={generateReport.error} />
+      <FormError error={downloadReport.error} />
 
       {approved.length === 0 && !requests.isLoading ? (
         <Card>
@@ -190,8 +239,8 @@ export default function DeepScanAccessPage() {
             const canRunAssessment = sqlApproved || xssApproved || ssrfApproved;
             const activeRun = runItems.find((run) => run.requestId === item.id && (run.status === 'QUEUED' || run.status === 'RUNNING'));
             const itemRuns = runItems.filter((run) => run.requestId === item.id);
-            const apiRetestParentId = itemRuns.find((run) => run.results?.module === 'api_authz_read_only')?.id;
-            const databaseRetestParentId = itemRuns.find((run) => run.results?.module === 'database_metadata_readonly')?.id;
+            const apiRetestParentId = itemRuns.find((run) => run.status === 'COMPLETED' && run.results?.module === 'api_authz_read_only')?.id;
+            const databaseRetestParentId = itemRuns.find((run) => run.status === 'COMPLETED' && run.results?.module === 'database_metadata_readonly')?.id;
             return (
               <Card key={item.id}>
                 <CardHeader>
@@ -212,8 +261,8 @@ export default function DeepScanAccessPage() {
                   <div className="flex flex-wrap gap-2">
                     {modules.map((module) => <Badge key={module}>{module.replaceAll('_', ' ')}</Badge>)}
                   </div>
-                  {modules.includes('API_SECURITY') && <ApiAuthzTestPanel requestId={item.id} retestOfRunId={apiRetestParentId} />}
-                  {modules.includes('DATABASE_METADATA') && <DatabaseMetadataPanel requestId={item.id} retestOfRunId={databaseRetestParentId} />}
+                  {modules.includes('API_SECURITY') && <ApiAuthzTestPanel requestId={item.id} orgId={org.id} retestOfRunId={apiRetestParentId} />}
+                  {modules.includes('DATABASE_METADATA') && <DatabaseMetadataPanel requestId={item.id} orgId={org.id} retestOfRunId={databaseRetestParentId} />}
                   {canRunAssessment ? (
                     <div className="flex flex-wrap items-center gap-3">
                       <Button
@@ -250,7 +299,7 @@ export default function DeepScanAccessPage() {
                                 <Button size="sm" variant="secondary" loading={generateReport.isPending && generateReport.variables === run.id} disabled={generateReport.isPending} onClick={() => generateReport.mutate(run.id)}>Generate immutable PDF</Button>
                               )}
                               {reportIds[run.id] && (
-                                <a className="text-xs font-medium text-primary underline underline-offset-4" href={`/api/v1/deep-scan-requests/reports/${reportIds[run.id]}.pdf`}>Download PDF (SHA-256 integrity hash)</a>
+                                <button type="button" className="cursor-pointer text-xs font-medium text-accent underline underline-offset-4" disabled={downloadReport.isPending} onClick={() => downloadReport.mutate(reportIds[run.id]!)}>Download PDF (SHA-256 integrity hash)</button>
                               )}
                               {run.status === 'COMPLETED' && run.results?.module === 'deep_security_assessment' && !activeRun && canRunAssessment && (
                                 <Button size="sm" variant="secondary" loading={retestRun.isPending && retestRun.variables === run.id} disabled={retestRun.isPending} onClick={() => retestRun.mutate(run.id)}>Retest</Button>
@@ -272,6 +321,22 @@ export default function DeepScanAccessPage() {
                                   {run.ssrfCallbacks.map((callback) => <p key={callback.id} className="mt-1">Callback {callback.id.slice(0, 8)} · {callback.hitCount} hit(s) · {callback.lastSeenAt ? new Date(callback.lastSeenAt).toLocaleString() : 'No callback received yet'}</p>)}
                                 </div>
                               )}
+                              {run.results.moduleStatuses && run.results.moduleStatuses.length > 0 && (
+                                <div className="rounded-md bg-surface-2 p-3 text-xs">
+                                  <strong>Module execution status</strong>
+                                  <div className="mt-2 grid gap-2 md:grid-cols-2">
+                                    {run.results.moduleStatuses.map((mod) => (
+                                      <div key={mod.module} className="flex items-start justify-between gap-2 rounded border border-border bg-surface p-2">
+                                        <div>
+                                          <p className="font-medium text-fg">{mod.label}</p>
+                                          <p className="text-[11px] text-muted">{mod.summary}</p>
+                                        </div>
+                                        <Badge tone={moduleStatusTone(mod.status)}>{mod.status.replaceAll('_', ' ')}</Badge>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                               {run.results.findingDelta && (
                                 <div className="rounded-md bg-surface-2 p-3 text-xs">
                                   <strong>Retest comparison</strong>
@@ -279,13 +344,14 @@ export default function DeepScanAccessPage() {
                                 </div>
                               )}
                               {run.results.findings.length === 0 ? (
-                                <p className="text-sm text-muted">No SQL injection indicators were observed in the eligible parameters. This does not prove the application is free of SQL injection.</p>
+                                <p className="text-sm text-muted">No security indicators were observed during this bounded assessment run. Passing a bounded check does not prove the absence of vulnerabilities outside the tested scope.</p>
                               ) : (
                                 <div className="space-y-3">
                                   {run.results.findings.map((finding, index) => (
                                     <article key={finding.code + index} className="border-t border-border pt-2">
                                       <div className="flex flex-wrap items-center gap-2">
-                                        <Badge tone={finding.severity === 'HIGH' ? 'danger' : 'warn'}>{finding.severity}</Badge>
+                                        <Badge tone={findingTone(finding.severity)}>{finding.severity}</Badge>
+                                        {finding.classification && <Badge tone={finding.classification === 'CONFIRMED' ? 'danger' : finding.classification === 'POTENTIAL' ? 'warn' : 'neutral'}>{finding.classification}</Badge>}
                                         <span className="text-sm font-semibold">{finding.title}</span>
                                         <span className="text-[11px] text-muted">Confidence: {finding.confidence}</span>
                                       </div>

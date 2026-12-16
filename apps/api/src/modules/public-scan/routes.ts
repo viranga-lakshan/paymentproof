@@ -18,6 +18,7 @@ publicScanRouter.use(requireAuth(), requireOrg);
 
 /** At most this many public scans may be in flight per organization at once. */
 const MAX_CONCURRENT_PER_ORG = 3;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function serialize(s: Prisma.PublicScanGetPayload<object>) {
   return {
@@ -58,6 +59,7 @@ publicScanRouter.get('/', requirePermission('publicscan.view'), async (req, res)
 });
 
 publicScanRouter.get('/:id', requirePermission('publicscan.view'), async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) throw notFound('Scan');
   const { org } = tenant(req);
   const scan = await prisma.publicScan.findFirst({ where: { id: req.params.id, organizationId: org.id } });
   if (!scan) throw notFound('Scan');
@@ -117,16 +119,23 @@ publicScanRouter.post('/', publicScanLimiter, requirePermission('publicscan.crea
   });
   await audit(req, { action: 'publicscan.started', entityType: 'PublicScan', entityId: scan.id, metadata: { url: url.toString(), host, authorizationRequestId: authorization.id } });
 
-  runScanInBackground(req, scan.id, url.toString(), input.maxPages, input.maxDepth).catch((err) =>
+  runScanInBackground(req, scan.id, url.toString(), approvedScope, input.maxPages, input.maxDepth).catch((err) =>
     logger.error({ err, scanId: scan.id }, 'public scan execution failed'),
   );
 
   res.status(202).json({ scan: serialize(scan) });
 });
 
-async function runScanInBackground(req: Parameters<typeof audit>[0], scanId: string, targetUrl: string, maxPages: number | undefined, maxDepth: number | undefined) {
+async function runScanInBackground(
+  req: Parameters<typeof audit>[0],
+  scanId: string,
+  targetUrl: string,
+  approvedScope: string[],
+  maxPages: number | undefined,
+  maxDepth: number | undefined,
+) {
   try {
-    const report = await runPublicScan(targetUrl, { maxPages, maxDepth });
+    const report = await runPublicScan(targetUrl, { maxPages, maxDepth, allowedHostPatterns: approvedScope });
     const updated = await prisma.publicScan.update({
       where: { id: scanId },
       data: { status: 'COMPLETED', host: report.host, modules: report.modules as unknown as Prisma.InputJsonValue, overallRiskScore: report.overallRiskScore, completedAt: new Date() },

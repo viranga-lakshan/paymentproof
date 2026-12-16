@@ -1,6 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CreditCard } from 'lucide-react';
 import * as React from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -70,7 +71,7 @@ export default function PaymentSecurityLabPage() {
       </Card>
       {lab.isLoading ? <Card><CardContent className="py-8 text-sm text-muted">Loading payment lab…</CardContent></Card>
         : lab.isError ? <ErrorState error={lab.error} onRetry={() => lab.refetch()} />
-        : !lab.data ? <EmptyState title="Payment lab unavailable" description="Could not load the synthetic lab." />
+        : !lab.data ? <EmptyState icon={CreditCard} title="Payment lab unavailable" description="Could not load the synthetic lab." />
         : <>
           <div className="grid gap-4 lg:grid-cols-[1fr_1fr]">
             <Card>
@@ -120,7 +121,7 @@ export default function PaymentSecurityLabPage() {
                 <Button size="sm" variant="secondary" loading={createProviderCheckout.isPending && createProviderCheckout.variables === 'payhere'} onClick={() => createProviderCheckout.mutate('payhere')}>Create PayHere sandbox checkout · LKR 10</Button>
               </div>
               <FormError error={createProviderCheckout.error} />
-              {providerCheckout?.provider === 'STRIPE_SANDBOX' && <a className="text-sm font-medium text-primary underline" href={providerCheckout.checkoutUrl}>Continue to Stripe test checkout</a>}
+              {providerCheckout?.provider === 'STRIPE_SANDBOX' && <a className="text-sm font-medium text-accent underline" href={providerCheckout.checkoutUrl}>Continue to Stripe test checkout</a>}
               {providerCheckout?.provider === 'PAYHERE_SANDBOX' && providerCheckout.fields && (
                 <form action={providerCheckout.checkoutUrl} method="POST" className="space-y-2">
                   {Object.entries(providerCheckout.fields).map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}

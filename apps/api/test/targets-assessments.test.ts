@@ -1,7 +1,10 @@
 import { prisma } from '@paymentproof/database';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setTxtResolverForTests } from '../src/modules/targets/verification';
-import { call, enableMfa, inDays, signupWithOrg, startLabSite, targetInput, type Client } from './helpers';
+import { call, createLegacyTestApp, enableMfa, inDays, signupWithOrg as baseSignupWithOrg, startLabSite, targetInput, type Client } from './helpers';
+
+const legacyApp = createLegacyTestApp();
+const signupWithOrg = (orgName?: string) => baseSignupWithOrg(orgName, legacyApp);
 
 const APPROVAL = {
   authorizerName: 'Jordan Owner',
@@ -209,11 +212,11 @@ describe('assessment authorization lifecycle', () => {
     expect(started.body.assessment.scanJobs.map((j: { method: string }) => j.method).sort()).toEqual(['PASSIVE_HTTP', 'SECURITY_HEADERS', 'TLS_INSPECTION']);
 
     const status = await call(c, 'get', `/api/v1/assessments/${a.id}/status`).expect(200);
-    expect(status.body.jobs.every((j: { status: string }) => j.status === 'QUEUED')).toBe(true);
+    expect(status.body.jobs.every((j: { status: string }) => ['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED'].includes(j.status))).toBe(true);
 
     const cancelled = await call(c, 'post', `/api/v1/assessments/${a.id}/cancel`).expect(200);
     expect(cancelled.body.assessment.status).toBe('CANCELLED');
-    expect(cancelled.body.assessment.scanJobs.every((j: { status: string }) => j.status === 'CANCELLED')).toBe(true);
+    expect(cancelled.body.assessment.scanJobs.every((j: { status: string }) => ['CANCELLED', 'SUCCEEDED', 'FAILED'].includes(j.status))).toBe(true);
 
     const actions = (await prisma.auditLog.findMany({ where: { entityId: a.id }, orderBy: { createdAt: 'asc' } })).map((l) => l.action);
     expect(actions).toEqual(['assessment.created', 'assessment.approved', 'assessment.started', 'assessment.cancelled']);

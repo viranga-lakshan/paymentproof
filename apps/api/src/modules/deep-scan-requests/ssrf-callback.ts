@@ -1,7 +1,9 @@
 import { prisma } from '@paymentproof/database';
-import { randomToken, sha256Hex, safeFetch, type NetworkPolicy } from '@paymentproof/security-utils';
+import { randomToken, safeFetch, type NetworkPolicy } from '@paymentproof/security-utils';
 import { randomUUID } from 'node:crypto';
-import { isIP } from 'node:net';
+import { config } from '../../config/env';
+import { isLabHostAllowed } from '../../lib/network';
+import { hashCallbackToken, validateSsrfCallbackBaseUrl } from '../ssrf-callback/routes';
 
 const SSRF_PARAM = /^(url|uri|src|source|dest|destination|redirect|return|callback|webhook|image|avatar|feed|fetch|proxy|endpoint|link)$/i;
 const MAX_CANDIDATES = 3;
@@ -24,30 +26,16 @@ export async function runSafeSsrfCallbackAssessment(
   organizationId: string,
   requestId: string,
 ) {
-  const callbackUrl = new URL(callbackBaseUrl);
-  if (
-    callbackUrl.protocol !== 'https:' ||
-    isIP(callbackUrl.hostname) ||
-    callbackUrl.hostname === 'localhost' ||
-    callbackUrl.hostname.endsWith('.localhost') ||
-    callbackUrl.hostname.endsWith('.local') ||
-    callbackUrl.username ||
-    callbackUrl.password ||
-    callbackUrl.search ||
-    callbackUrl.hash ||
-    !callbackUrl.pathname.replace(/\/$/, '').endsWith('/api/v1/ssrf-callback')
-  ) {
-    throw new Error('SSRF_CALLBACK_BASE_URL must be a public HTTPS URL ending in /api/v1/ssrf-callback');
-  }
+  const callbackUrl = validateSsrfCallbackBaseUrl(callbackBaseUrl);
   const token = randomToken(32);
-  const tokenHash = sha256Hex(token);
+  const tokenHash = hashCallbackToken(token);
   const callbackId = randomUUID();
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + config().SSRF_CALLBACK_TOKEN_TTL * 1000);
   const sink = new URL(token, callbackUrl.toString().replace(/\/$/, '') + '/').toString();
   await prisma.ssrfCallbackToken.create({
     data: { id: callbackId, organizationId, requestId, tokenHash, expiresAt },
   });
-  const policy: NetworkPolicy = { allowedHostPatterns: approvedScope, allowPrivateNetworks: false };
+  const policy: NetworkPolicy = { allowedHostPatterns: approvedScope, allowPrivateNetworks: isLabHostAllowed(new URL(targetUrl).hostname) };
   const seed = await safeFetch(targetUrl, policy, {
     method: 'GET', timeoutMs: 8_000, maxBytes: 512 * 1024, maxRedirects: 3,
     headers: { accept: 'text/html,*/*' },
@@ -87,16 +75,42 @@ export async function runSafeSsrfCallbackAssessment(
       tested.push({ url: redactedUrl(candidate), parameter: key, result: 'blocked_or_timeout', callbackId });
     }
   }
+  const observed = await prisma.ssrfCallbackToken.findUnique({
+    where: { id: callbackId },
+    select: { hitCount: true, firstSeenAt: true, lastSeenAt: true, lastMethod: true },
+  });
+  const callbackReceived = Boolean(observed && observed.hitCount > 0);
+  const findings = callbackReceived && observed
+    ? [{
+        code: 'SSRF_CALLBACK_CONFIRMED',
+        title: 'Server-side request reached the controlled callback receiver',
+        severity: 'HIGH' as const,
+        confidence: 'HIGH' as const,
+        description: 'The operator-controlled external callback endpoint received a valid single-use callback token associated with this assessment.',
+        recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
+        evidence: {
+          callbackId,
+          callbackHits: observed.hitCount,
+          lastMethod: observed.lastMethod ?? 'GET',
+          firstSeenAt: observed.firstSeenAt?.toISOString() ?? null,
+          lastSeenAt: observed.lastSeenAt?.toISOString() ?? null,
+        },
+      }]
+    : [];
+
   return {
     module: 'ssrf_callback_safe',
-    summary: tested.length
-      ? 'Unique external callback probes sent to eligible public GET parameters; callback observations are recorded asynchronously.'
-      : 'No eligible public GET URL-like parameters were discovered.',
+    callbackReceived,
+    summary: callbackReceived
+      ? 'Controlled SSRF callback was received and confirmed for this assessment.'
+      : tested.length
+        ? 'Unique external callback probes sent to eligible public GET parameters; no callback received yet (NOT_VERIFIED).'
+        : 'No eligible public GET URL-like parameters were discovered (NOT_VERIFIED).',
     scopeNote: 'Only the operator-controlled public callback URL was supplied. No internal/private IP, loopback, link-local or metadata address was probed. GET requests only; no forms or state-changing methods.',
     testedParameters: tested.length,
     requestsSent,
     tested,
-    findings: [],
+    findings,
     callbackId,
     callbackExpiresAt: expiresAt.toISOString(),
   };

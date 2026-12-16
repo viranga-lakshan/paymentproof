@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ClipboardCheck, Plus } from 'lucide-react';
+import { ClipboardCheck, Play, Plus, Settings2, Trash2 } from 'lucide-react';
 import * as React from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,24 +11,419 @@ import { Field, Input, Textarea } from '@/components/ui/form';
 import { api } from '@/lib/api';
 
 type OrganizationItem = { id: string; name: string };
-type ReviewItem = {
-  id: string; organizationId: string; organizationName?: string; companyName: string; contactName: string;
-  contactEmail: string; websiteUrl: string; websiteHost: string; requestedScope: string[];
-  requestedModules: string[]; documentEmailSent: boolean; documentReference: string | null;
-  documentsReceived: boolean; status: string; reviewNotes: string | null; createdAt: string;
+type MaskedConfig = {
+  requestId: string;
+  passiveScanId: string | null;
+  sqlInjectionEnabled: boolean;
+  xssReflectionEnabled: boolean;
+  ssrfCallbackEnabled: boolean;
+  apiAuthzEnabled: boolean;
+  databaseMetadataEnabled: boolean;
+  approvedScope: string[];
+  dbConnectionTimeoutMs: number;
+  ssrfCallbackServiceConfigured: boolean;
+  apiAuthz: {
+    configured: boolean;
+    authType?: 'BEARER' | 'BASIC' | 'SESSION_LOGIN';
+    unauthenticatedPath?: string;
+    ownerResourcePath?: string;
+    crossTenantResourcePath?: string;
+    endpoints?: string[];
+    accountAEmail?: string | null;
+    hasAccountAPassword?: boolean;
+    accountBEmail?: string | null;
+    hasAccountBPassword?: boolean;
+    ownerTokenMask?: string | null;
+    otherTenantTokenMask?: string | null;
+  };
+  dbMetadata: {
+    configured: boolean;
+    approvedHostPort?: string;
+    timeoutMs?: number;
+  };
 };
-const MODULE_LABELS: Record<string,string> = {
+
+type ReviewItem = {
+  id: string;
+  organizationId: string;
+  organizationName?: string;
+  companyName: string;
+  contactName: string;
+  contactEmail: string;
+  websiteUrl: string;
+  websiteHost: string;
+  requestedScope: string[];
+  requestedModules: string[];
+  documentEmailSent: boolean;
+  documentReference: string | null;
+  documentsReceived: boolean;
+  status: string;
+  reviewNotes: string | null;
+  createdAt: string;
+  securityConfig?: MaskedConfig;
+  passiveScan?: { id: string; status: string; overallRiskScore: number | null; completedAt: string | null; error: string | null } | null;
+  discoveredApiEndpoints?: string[];
+  latestRun?: {
+    id: string;
+    status: string;
+    startedAt: string;
+    completedAt: string | null;
+    error: string | null;
+    results?: {
+      summary?: string;
+      moduleStatuses?: Array<{ module: string; label: string; status: string; summary: string; findingCount: number }>;
+      findings?: Array<{ code: string; title: string; severity: string; classification?: string }>;
+    } | null;
+  } | null;
+};
+
+const MODULE_LABELS: Record<string, string> = {
   PASSIVE_WEBSITE_SCAN: 'Passive website scan',
   SQL_INJECTION_SAFE: 'Bounded SQL injection checks',
   XSS_REFLECTION_SAFE: 'Safe reflected XSS checks (inert payload only)',
   SSRF_CALLBACK_SAFE: 'SSRF callback verification (external callback only)',
-  API_SECURITY: 'Read-only API authentication and IDOR checks (test accounts required)',
-  DATABASE_METADATA: 'Read-only PostgreSQL metadata review (TLS + operator allowlist)',
+  API_SECURITY: 'Read-only API authentication and IDOR checks',
+  DATABASE_METADATA: 'Read-only PostgreSQL metadata review',
   AUTHENTICATION: 'Authentication (not implemented)',
   CONFIGURATION: 'Backend configuration (not implemented)',
   TLS_HEADERS: 'TLS and headers (covered by passive scan)',
   WEBSITE_CRAWL: 'Website crawl (covered by passive scan)',
 };
+
+function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpdated: () => Promise<void> }) {
+  const cfg = item.securityConfig;
+  const [sqlInjectionEnabled, setSqlInjectionEnabled] = React.useState(cfg?.sqlInjectionEnabled ?? false);
+  const [xssReflectionEnabled, setXssReflectionEnabled] = React.useState(cfg?.xssReflectionEnabled ?? false);
+  const [ssrfCallbackEnabled, setSsrfCallbackEnabled] = React.useState(cfg?.ssrfCallbackEnabled ?? false);
+  const [apiAuthzEnabled, setApiAuthzEnabled] = React.useState(cfg?.apiAuthzEnabled ?? false);
+  const [databaseMetadataEnabled, setDatabaseMetadataEnabled] = React.useState(cfg?.databaseMetadataEnabled ?? false);
+  const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
+  const [dbTimeoutMs, setDbTimeoutMs] = React.useState(cfg?.dbConnectionTimeoutMs ?? 5000);
+  const [editCompanyName, setEditCompanyName] = React.useState(item.companyName);
+  const [editContactName, setEditContactName] = React.useState(item.contactName);
+  const [editContactEmail, setEditContactEmail] = React.useState(item.contactEmail);
+  const [editDocRef, setEditDocRef] = React.useState(item.documentReference ?? '');
+
+  const [authType, setAuthType] = React.useState<'BEARER' | 'BASIC' | 'SESSION_LOGIN'>(cfg?.apiAuthz.authType ?? 'BEARER');
+  const [unauthenticatedPath, setUnauthenticatedPath] = React.useState(cfg?.apiAuthz.unauthenticatedPath ?? '/api/me');
+  const [ownerResourcePath, setOwnerResourcePath] = React.useState(cfg?.apiAuthz.ownerResourcePath ?? '');
+  const [crossTenantResourcePath, setCrossTenantResourcePath] = React.useState(cfg?.apiAuthz.crossTenantResourcePath ?? '');
+  const [endpointsText, setEndpointsText] = React.useState((cfg?.apiAuthz.endpoints ?? []).join(', '));
+  const [accountAEmail, setAccountAEmail] = React.useState(cfg?.apiAuthz.accountAEmail ?? '');
+  const [accountAPassword, setAccountAPassword] = React.useState('');
+  const [accountBEmail, setAccountBEmail] = React.useState(cfg?.apiAuthz.accountBEmail ?? '');
+  const [accountBPassword, setAccountBPassword] = React.useState('');
+  const [ownerBearerToken, setOwnerBearerToken] = React.useState('');
+  const [otherTenantBearerToken, setOtherTenantBearerToken] = React.useState('');
+
+  const [dbConnectionString, setDbConnectionString] = React.useState('');
+  const [showSecrets, setShowSecrets] = React.useState(true);
+  const [feedback, setFeedback] = React.useState<string | null>(null);
+  const discoveredEndpoints = item.discoveredApiEndpoints ?? [];
+
+  React.useEffect(() => {
+    if (!cfg) return;
+    setSqlInjectionEnabled(cfg.sqlInjectionEnabled);
+    setXssReflectionEnabled(cfg.xssReflectionEnabled);
+    setSsrfCallbackEnabled(cfg.ssrfCallbackEnabled);
+    setApiAuthzEnabled(cfg.apiAuthzEnabled);
+    setDatabaseMetadataEnabled(cfg.databaseMetadataEnabled);
+    setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
+    setDbTimeoutMs(cfg.dbConnectionTimeoutMs ?? 5000);
+    if (cfg.apiAuthz.configured) {
+      if (cfg.apiAuthz.authType) setAuthType(cfg.apiAuthz.authType);
+      if (cfg.apiAuthz.unauthenticatedPath) setUnauthenticatedPath(cfg.apiAuthz.unauthenticatedPath);
+      if (cfg.apiAuthz.ownerResourcePath) setOwnerResourcePath(cfg.apiAuthz.ownerResourcePath);
+      if (cfg.apiAuthz.crossTenantResourcePath) setCrossTenantResourcePath(cfg.apiAuthz.crossTenantResourcePath);
+      setEndpointsText((cfg.apiAuthz.endpoints ?? []).join(', '));
+      setAccountAEmail(cfg.apiAuthz.accountAEmail ?? '');
+      setAccountBEmail(cfg.apiAuthz.accountBEmail ?? '');
+    }
+  }, [cfg, item.websiteHost]);
+
+  const autoFillFromPublicScan = () => {
+    if (!discoveredEndpoints.length) return;
+    const authCandidate =
+      discoveredEndpoints.find((p) => /\/(me|user|account|profile|session|auth)\b/i.test(p)) ??
+      discoveredEndpoints[0]!;
+    const resourceCandidate =
+      discoveredEndpoints.find((p) => /\/(order|orders|record|records|item|items|invoice|invoices|payment|payments|cart|tenant|profile|account)\b/i.test(p)) ??
+      discoveredEndpoints[Math.min(1, discoveredEndpoints.length - 1)]!;
+    setEndpointsText(discoveredEndpoints.join(', '));
+    setUnauthenticatedPath(authCandidate);
+    setOwnerResourcePath(resourceCandidate);
+    setCrossTenantResourcePath(resourceCandidate);
+    setFeedback(`Auto-filled ${discoveredEndpoints.length} API endpoint(s) from public source inspection.`);
+  };
+
+  const saveConfig = useMutation({
+    mutationFn: () =>
+      api(`/deep-scan-requests/admin/${item.id}/config`, {
+        method: 'PUT',
+        org: false,
+        body: {
+          sqlInjectionEnabled,
+          xssReflectionEnabled,
+          ssrfCallbackEnabled,
+          apiAuthzEnabled,
+          databaseMetadataEnabled,
+          approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
+          dbConnectionTimeoutMs: dbTimeoutMs,
+          companyName: editCompanyName.trim() || undefined,
+          contactName: editContactName.trim() || undefined,
+          contactEmail: editContactEmail.trim() || undefined,
+          documentReference: editDocRef.trim(),
+        },
+      }),
+    onSuccess: async () => {
+      setFeedback('Security module configuration saved.');
+      await onUpdated();
+    },
+  });
+
+  const saveApiCreds = useMutation({
+    mutationFn: () =>
+      api(`/deep-scan-requests/admin/${item.id}/api-credentials`, {
+        method: 'PUT',
+        org: false,
+        body: {
+          authType,
+          unauthenticatedPath,
+          ownerResourcePath,
+          crossTenantResourcePath,
+          endpoints: endpointsText.split(',').map((s) => s.trim()).filter(Boolean),
+          accountAEmail: accountAEmail.trim() || undefined,
+          accountAPassword: accountAPassword || undefined,
+          accountBEmail: accountBEmail.trim() || undefined,
+          accountBPassword: accountBPassword || undefined,
+          ownerBearerToken: ownerBearerToken.trim() || undefined,
+          otherTenantBearerToken: otherTenantBearerToken.trim() || undefined,
+        },
+      }),
+    onSuccess: async () => {
+      setAccountAPassword('');
+      setAccountBPassword('');
+      setOwnerBearerToken('');
+      setOtherTenantBearerToken('');
+      setFeedback('API credentials encrypted and saved.');
+      await onUpdated();
+    },
+  });
+
+  const deleteApiCreds = useMutation({
+    mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/api-credentials`, { method: 'DELETE', org: false }),
+    onSuccess: async () => {
+      setFeedback('API credentials deleted.');
+      await onUpdated();
+    },
+  });
+
+  const saveDbConfig = useMutation({
+    mutationFn: () =>
+      api(`/deep-scan-requests/admin/${item.id}/database-config`, {
+        method: 'PUT',
+        org: false,
+        body: { connectionString: dbConnectionString, timeoutMs: dbTimeoutMs },
+      }),
+    onSuccess: async () => {
+      setDbConnectionString('');
+      setFeedback('Read-only PostgreSQL connector encrypted and saved.');
+      await onUpdated();
+    },
+  });
+
+  const deleteDbConfig = useMutation({
+    mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/database-config`, { method: 'DELETE', org: false }),
+    onSuccess: async () => {
+      setFeedback('Database connector deleted.');
+      await onUpdated();
+    },
+  });
+
+  const startOrchestration = useMutation({
+    mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/start-orchestration`, { method: 'POST', org: false, body: {} }),
+    onSuccess: async () => {
+      setFeedback('Orchestrated security workflow queued.');
+      await onUpdated();
+    },
+  });
+
+  const latestRun = item.latestRun;
+  const isRunActive = latestRun?.status === 'QUEUED' || latestRun?.status === 'RUNNING';
+
+  return (
+    <details className="rounded-lg border border-border bg-surface-2/40 p-3">
+      <summary className="flex cursor-pointer items-center justify-between text-sm font-medium text-fg">
+        <span className="inline-flex items-center gap-2"><Settings2 className="size-4" /> Security testing configuration &amp; credentials</span>
+        <span className="text-xs text-muted">Admin only · encrypted at rest</span>
+      </summary>
+      <div className="mt-4 space-y-4 border-t border-border pt-3">
+        <FormError error={saveConfig.error ?? saveApiCreds.error ?? deleteApiCreds.error ?? saveDbConfig.error ?? deleteDbConfig.error ?? startOrchestration.error} />
+        {feedback && <p className="text-xs text-ok">{feedback}</p>}
+
+        {/* Module & Scope Config */}
+        <div className="space-y-2 rounded-md border border-border bg-surface p-3">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">Module &amp; Scope Configuration</h4>
+          <div className="grid gap-2 md:grid-cols-2">
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={sqlInjectionEnabled} onChange={(e) => setSqlInjectionEnabled(e.target.checked)} /> SQL Injection Testing</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={xssReflectionEnabled} onChange={(e) => setXssReflectionEnabled(e.target.checked)} /> Reflected XSS Testing</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={ssrfCallbackEnabled} onChange={(e) => setSsrfCallbackEnabled(e.target.checked)} /> SSRF Callback Verification <Badge tone={cfg?.ssrfCallbackServiceConfigured ? 'ok' : 'warn'}>{cfg?.ssrfCallbackServiceConfigured ? 'READY' : 'CONFIGURATION MISSING'}</Badge></label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={apiAuthzEnabled} onChange={(e) => setApiAuthzEnabled(e.target.checked)} /> API Auth / IDOR Testing</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={databaseMetadataEnabled} onChange={(e) => setDatabaseMetadataEnabled(e.target.checked)} /> PostgreSQL Metadata Review</label>
+          </div>
+          <div className="grid gap-2 md:grid-cols-2">
+            <Field id={`${item.id}-cfg-company`} label="Company name"><Input value={editCompanyName} onChange={(e) => setEditCompanyName(e.target.value)} /></Field>
+            <Field id={`${item.id}-cfg-contact`} label="Contact person"><Input value={editContactName} onChange={(e) => setEditContactName(e.target.value)} /></Field>
+            <Field id={`${item.id}-cfg-email`} label="Business email"><Input type="email" value={editContactEmail} onChange={(e) => setEditContactEmail(e.target.value)} /></Field>
+            <Field id={`${item.id}-cfg-docref`} label="Document reference"><Input value={editDocRef} onChange={(e) => setEditDocRef(e.target.value)} /></Field>
+            <Field id={`${item.id}-cfg-scope`} label="Approved testing scope"><Input value={approvedScopeText} onChange={(e) => setApprovedScopeText(e.target.value)} /></Field>
+            <Field id={`${item.id}-cfg-timeout`} label="DB statement timeout (ms)"><Input type="number" min={1000} max={15000} value={dbTimeoutMs} onChange={(e) => setDbTimeoutMs(Number(e.target.value))} /></Field>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button size="sm" variant="secondary" loading={saveConfig.isPending} onClick={() => saveConfig.mutate()}>Save details &amp; module config</Button>
+            {item.status === 'APPROVED' && (
+              <Button size="sm" loading={startOrchestration.isPending || isRunActive} disabled={startOrchestration.isPending || isRunActive} onClick={() => startOrchestration.mutate()}>
+                <Play className="size-3.5" /> {latestRun?.status === 'QUEUED' ? 'Queued...' : latestRun?.status === 'RUNNING' ? 'Scan running...' : 'Start orchestrated scan'}
+              </Button>
+            )}
+          </div>
+          {latestRun && (
+            <div className="space-y-2 rounded-md border border-border bg-surface-2/60 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <strong>Latest orchestrated run</strong>
+                  <Badge tone={latestRun.status === 'COMPLETED' ? 'ok' : latestRun.status === 'FAILED' ? 'danger' : 'warn'}>{latestRun.status}</Badge>
+                </div>
+                {latestRun.status === 'COMPLETED' && (
+                  <a
+                    className="font-medium text-accent underline underline-offset-4"
+                    href={`/api/v1/deep-scan-requests/admin/runs/${latestRun.id}/report.pdf`}
+                  >
+                    Download PDF report
+                  </a>
+                )}
+              </div>
+              <p className="text-[11px] text-muted">
+                Started: {new Date(latestRun.startedAt).toLocaleString()}
+                {latestRun.completedAt ? ` · Completed: ${new Date(latestRun.completedAt).toLocaleString()}` : ' · Running in background...'}
+              </p>
+              {latestRun.error && <p className="text-danger">{latestRun.error}</p>}
+              {latestRun.results?.summary && <p className="text-fg">{latestRun.results.summary}</p>}
+              {latestRun.results?.moduleStatuses && latestRun.results.moduleStatuses.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {latestRun.results.moduleStatuses.map((mod) => (
+                    <Badge key={mod.module} tone={mod.status === 'COMPLETED' || mod.status === 'READY' ? 'ok' : mod.status === 'FAILED' || mod.status === 'ERROR' ? 'danger' : mod.status === 'CONFIGURATION_MISSING' || mod.status === 'NOT_VERIFIED' || mod.status === 'RUNNING' ? 'warn' : 'neutral'}>
+                      {mod.label}: {mod.status.replaceAll('_', ' ')} ({mod.findingCount})
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* API Auth / IDOR Admin Credentials */}
+        <div className="space-y-2 rounded-md border border-border bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">API Authentication / IDOR Credentials</h4>
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1.5 text-xs text-muted">
+                <input type="checkbox" checked={showSecrets} onChange={(e) => setShowSecrets(e.target.checked)} /> Show passwords &amp; tokens
+              </label>
+              {discoveredEndpoints.length === 0 && (!ownerResourcePath.trim() || !crossTenantResourcePath.trim()) && (
+            <div className="rounded-md border border-warn/50 bg-warn-soft p-3 text-xs text-fg">
+              <strong>Manual API paths needed:</strong> No public API endpoints were automatically discovered from this website yet. Run a scan first, or enter <strong>Unauthenticated</strong>, <strong>Owner resource</strong>, and <strong>Cross-tenant resource</strong> GET paths manually below.
+            </div>
+          )}
+          {discoveredEndpoints.length > 0 && (
+                <Button size="sm" variant="secondary" onClick={autoFillFromPublicScan}>
+                  Auto-fill from public scan ({discoveredEndpoints.length})
+                </Button>
+              )}
+              <Badge tone={cfg?.apiAuthz.configured ? 'ok' : 'neutral'}>{cfg?.apiAuthz.configured ? 'Configured (masked)' : 'Not configured'}</Badge>
+            </div>
+          </div>
+          {discoveredEndpoints.length === 0 && (!ownerResourcePath.trim() || !crossTenantResourcePath.trim()) && (
+            <div className="rounded-md border border-warn/50 bg-warn-soft p-3 text-xs text-fg">
+              <strong>Manual API paths needed:</strong> No public API endpoints were automatically discovered from this website yet. Run a scan first, or enter <strong>Unauthenticated</strong>, <strong>Owner resource</strong>, and <strong>Cross-tenant resource</strong> GET paths manually below.
+            </div>
+          )}
+          {discoveredEndpoints.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+              <span>Discovered public routes:</span>
+              {discoveredEndpoints.slice(0, 8).map((ep) => (
+                <button
+                  key={ep}
+                  type="button"
+                  className="cursor-pointer rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-fg hover:border-accent"
+                  onClick={() => setOwnerResourcePath(ep)}
+                  title="Click to use as Owner resource path"
+                >
+                  {ep}
+                </button>
+              ))}
+            </div>
+          )}
+          {cfg?.apiAuthz.configured && (
+            <p className="text-[11px] text-muted">
+              Token A: {cfg.apiAuthz.ownerTokenMask ?? '—'} · Token B: {cfg.apiAuthz.otherTenantTokenMask ?? '—'} · Account A: {cfg.apiAuthz.accountAEmail ?? '—'} {cfg.apiAuthz.hasAccountAPassword ? '(password saved)' : ''} · Account B: {cfg.apiAuthz.accountBEmail ?? '—'} {cfg.apiAuthz.hasAccountBPassword ? '(password saved)' : ''}
+            </p>
+          )}
+          <div className="grid gap-2 md:grid-cols-3">
+            <Field id={`${item.id}-auth-type`} label="Authentication type">
+              <select className="h-9 w-full rounded-md border border-border bg-bg px-2 text-xs" value={authType} onChange={(e) => setAuthType(e.target.value as 'BEARER' | 'BASIC' | 'SESSION_LOGIN')}>
+                <option value="BEARER">BEARER</option>
+                <option value="BASIC">BASIC</option>
+                <option value="SESSION_LOGIN">SESSION_LOGIN</option>
+              </select>
+            </Field>
+            <Field id={`${item.id}-unauth`} label="Unauthenticated GET path (optional)"><Input placeholder="Auto-picked from scan if blank (e.g. /api/me)" value={unauthenticatedPath} onChange={(e) => setUnauthenticatedPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-endpoints`} label="Authorized endpoints (optional)"><Input placeholder="Auto-filled from scan if blank" value={endpointsText} onChange={(e) => setEndpointsText(e.target.value)} /></Field>
+            <Field id={`${item.id}-owner-path`} label="Owner resource path (optional)"><Input placeholder="Auto-picked from scan if blank (e.g. /api/orders/1)" value={ownerResourcePath} onChange={(e) => setOwnerResourcePath(e.target.value)} /></Field>
+            <Field id={`${item.id}-cross-path`} label="Cross-tenant resource path (optional)"><Input placeholder="Auto-picked from scan if blank (e.g. /api/orders/2)" value={crossTenantResourcePath} onChange={(e) => setCrossTenantResourcePath(e.target.value)} /></Field>
+            <Field id={`${item.id}-acc-a-email`} label="Test account A email"><Input value={accountAEmail} onChange={(e) => setAccountAEmail(e.target.value)} /></Field>
+            <Field id={`${item.id}-acc-a-pass`} label="Test account A password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountAPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountAPassword} onChange={(e) => setAccountAPassword(e.target.value)} /></Field>
+            <Field id={`${item.id}-acc-b-email`} label="Test account B email"><Input value={accountBEmail} onChange={(e) => setAccountBEmail(e.target.value)} /></Field>
+            <Field id={`${item.id}-acc-b-pass`} label="Test account B password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountBPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountBPassword} onChange={(e) => setAccountBPassword(e.target.value)} /></Field>
+            <Field id={`${item.id}-tok-a`} label="Account A bearer token"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.ownerTokenMask ? `Saved (${cfg.apiAuthz.ownerTokenMask}) — enter new token to replace` : 'Paste bearer token'} value={ownerBearerToken} onChange={(e) => setOwnerBearerToken(e.target.value)} /></Field>
+            <Field id={`${item.id}-tok-b`} label="Account B bearer token"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.otherTenantTokenMask ? `Saved (${cfg.apiAuthz.otherTenantTokenMask}) — enter new token to replace` : 'Paste bearer token'} value={otherTenantBearerToken} onChange={(e) => setOtherTenantBearerToken(e.target.value)} /></Field>
+          </div>
+          <div className="flex justify-end gap-2">
+            {cfg?.apiAuthz.configured && (
+              <Button size="sm" variant="ghost" loading={deleteApiCreds.isPending} onClick={() => deleteApiCreds.mutate()}>
+                <Trash2 className="size-3.5" /> Delete credentials
+              </Button>
+            )}
+            <Button size="sm" variant="secondary" loading={saveApiCreds.isPending} disabled={!cfg?.apiAuthz.configured && (ownerBearerToken.length < 10 || otherTenantBearerToken.length < 10)} onClick={() => saveApiCreds.mutate()}>
+              {cfg?.apiAuthz.configured ? 'Update encrypted API credentials' : 'Save encrypted API credentials'}
+            </Button>
+          </div>
+        </div>
+
+        {/* PostgreSQL Metadata Connector */}
+        <div className="space-y-2 rounded-md border border-border bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">PostgreSQL Metadata Security Review</h4>
+            <Badge tone={cfg?.dbMetadata.configured ? 'ok' : 'neutral'}>{cfg?.dbMetadata.configured ? `Configured (${cfg.dbMetadata.approvedHostPort})` : 'Not configured'}</Badge>
+          </div>
+          <Field id={`${item.id}-db-url`} label="Read-only PostgreSQL URL (TLS + allowlisted host required)">
+            <Input type="password" autoComplete="off" placeholder="postgresql://readonly:***@approved-db-host:5432/app?sslmode=require" value={dbConnectionString} onChange={(e) => setDbConnectionString(e.target.value)} />
+          </Field>
+          <div className="flex justify-end gap-2">
+            {cfg?.dbMetadata.configured && (
+              <Button size="sm" variant="ghost" loading={deleteDbConfig.isPending} onClick={() => deleteDbConfig.mutate()}>
+                <Trash2 className="size-3.5" /> Delete DB config
+              </Button>
+            )}
+            <Button size="sm" variant="secondary" loading={saveDbConfig.isPending} disabled={!dbConnectionString.startsWith('postgres')} onClick={() => saveDbConfig.mutate()}>
+              Save encrypted DB connector
+            </Button>
+          </div>
+        </div>
+      </div>
+    </details>
+  );
+}
 
 export default function DeepScanAdminPage() {
   const qc = useQueryClient();
@@ -43,101 +438,142 @@ export default function DeepScanAdminPage() {
   const [includeSsrfCallback, setIncludeSsrfCallback] = React.useState(false);
   const [includeApiSecurity, setIncludeApiSecurity] = React.useState(false);
   const [includeDatabaseMetadata, setIncludeDatabaseMetadata] = React.useState(false);
-  const [notes, setNotes] = React.useState<Record<string,string>>({});
-  const [scope, setScope] = React.useState<Record<string,string>>({});
-  const [received, setReceived] = React.useState<Record<string,boolean>>({});
+  const [approveImmediately, setApproveImmediately] = React.useState(true);
+  const [notes, setNotes] = React.useState<Record<string, string>>({});
+  const [scope, setScope] = React.useState<Record<string, string>>({});
+  const [received, setReceived] = React.useState<Record<string, boolean>>({});
 
   const organizations = useQuery({
     queryKey: ['platform-organizations-for-intake'],
-    queryFn: () => api<{items: OrganizationItem[]}>('/deep-scan-requests/admin/organizations', { org: false }),
+    queryFn: () => api<{ items: OrganizationItem[] }>('/deep-scan-requests/admin/organizations', { org: false }),
   });
   const query = useQuery({
     queryKey: ['platform-deep-scan-requests'],
-    queryFn: () => api<{items: ReviewItem[]}>('/deep-scan-requests/admin', { org: false }),
+    queryFn: () => api<{ items: ReviewItem[] }>('/deep-scan-requests/admin', { org: false }),
+    refetchInterval: (q) =>
+      q.state.data?.items.some((item) => item.latestRun?.status === 'QUEUED' || item.latestRun?.status === 'RUNNING') ? 2500 : false,
   });
   React.useEffect(() => {
     if (!organizationId && organizations.data?.items.length) setOrganizationId(organizations.data.items[0]!.id);
   }, [organizationId, organizations.data]);
 
+  const refresh = async () => {
+    await qc.invalidateQueries({ queryKey: ['platform-deep-scan-requests'] });
+  };
+
   const addWebsite = useMutation({
     mutationFn: () => api('/deep-scan-requests/admin', {
-      method: 'POST', org: false,
-      body: { organizationId, companyName, contactName, contactEmail, websiteUrl, documentReference: documentReference || undefined, includeSqlInjection, includeReflectedXss, includeSsrfCallback, includeApiSecurity, includeDatabaseMetadata },
+      method: 'POST',
+      org: false,
+      body: {
+        organizationId,
+        companyName: companyName.trim() || undefined,
+        contactName: contactName.trim() || undefined,
+        contactEmail,
+        websiteUrl,
+        documentReference: documentReference || undefined,
+        includeSqlInjection,
+        includeReflectedXss,
+        includeSsrfCallback,
+        includeApiSecurity,
+        includeDatabaseMetadata,
+        approveImmediately,
+      },
     }),
     onSuccess: async () => {
-      setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl(''); setDocumentReference(''); setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false); setIncludeDatabaseMetadata(false);
-      await qc.invalidateQueries({ queryKey: ['platform-deep-scan-requests'] });
+      setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl(''); setDocumentReference('');
+      setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false); setIncludeDatabaseMetadata(false);
+      await refresh();
     },
   });
   const approve = useMutation({
-    mutationFn: ({item, reviewNotes}: {item: ReviewItem; reviewNotes: string}) => api('/deep-scan-requests/admin/' + item.id + '/approve', {
-      method: 'POST', org: false, body: {
+    mutationFn: ({ item, reviewNotes }: { item: ReviewItem; reviewNotes: string }) => api('/deep-scan-requests/admin/' + item.id + '/approve', {
+      method: 'POST',
+      org: false,
+      body: {
         documentsReceived: received[item.id] === true,
         approvedScope: (scope[item.id] || item.websiteHost).split(',').map((x) => x.trim()).filter(Boolean),
         approvedModules: item.requestedModules.filter((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m)),
-        reviewNotes, validityDays: 7,
+        reviewNotes,
+        validityDays: 7,
       },
     }),
-    onSuccess: () => qc.invalidateQueries({queryKey: ['platform-deep-scan-requests']}),
+    onSuccess: refresh,
   });
   const reject = useMutation({
-    mutationFn: (item: ReviewItem) => api('/deep-scan-requests/admin/' + item.id + '/reject', {method:'POST',org:false,body:{reviewNotes:notes[item.id] || 'Request rejected after manual review.'}}),
-    onSuccess: () => qc.invalidateQueries({queryKey: ['platform-deep-scan-requests']}),
+    mutationFn: (item: ReviewItem) => api('/deep-scan-requests/admin/' + item.id + '/reject', { method: 'POST', org: false, body: { reviewNotes: notes[item.id] || 'Request rejected after manual review.' } }),
+    onSuccess: refresh,
   });
 
   return (
     <>
-      <PageHeader title="Website Intake & Authorization Review" description="Clients send website details and signed authorization documents by email. Platform administrators add the website here, review the documents, and approve the exact scope before any scan can run." />
+      <PageHeader title="Website Intake & Authorization Review" description="Clients submit only their website URL and email. Platform administrators review passive results, configure active testing credentials, and approve exact scope before running deeper modules." />
       <Card className="mb-4">
-        <CardHeader><CardTitle className="flex items-center gap-2"><Plus className="size-4"/> Add website from client email</CardTitle><CardDescription>Use this form only after receiving the client's email. Adding a website creates a pending review record; it does not authorize or start a scan.</CardDescription></CardHeader>
+        <CardHeader><CardTitle className="flex items-center gap-2"><Plus className="size-4" /> Add website from client email</CardTitle><CardDescription>Add and optionally approve a client website directly after verifying authorization.</CardDescription></CardHeader>
         <CardContent>
-          <form className="grid gap-3 md:grid-cols-2" onSubmit={(e)=>{e.preventDefault();addWebsite.mutate();}}>
-            <FormError error={organizations.error}/>
-            <FormError error={addWebsite.error}/>
+          <form className="grid gap-3 md:grid-cols-2" onSubmit={(e) => { e.preventDefault(); addWebsite.mutate(); }}>
+            <FormError error={organizations.error} />
+            <FormError error={addWebsite.error} />
             <Field id="intake-org" label="Client organization">
-              <select className="h-10 w-full rounded-md border border-border bg-bg px-3 text-sm" value={organizationId} onChange={(e)=>setOrganizationId(e.target.value)} required>
+              <select className="h-10 w-full rounded-md border border-border bg-bg px-3 text-sm" value={organizationId} onChange={(e) => setOrganizationId(e.target.value)} required>
                 <option value="">Select organization</option>
-                {organizations.data?.items.map((org)=><option key={org.id} value={org.id}>{org.name}</option>)}
+                {organizations.data?.items.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
               </select>
             </Field>
-            <Field id="intake-company" label="Company name"><Input value={companyName} onChange={(e)=>setCompanyName(e.target.value)} required/></Field>
-            <Field id="intake-contact" label="Contact person"><Input value={contactName} onChange={(e)=>setContactName(e.target.value)} required/></Field>
-            <Field id="intake-email" label="Business email"><Input type="email" value={contactEmail} onChange={(e)=>setContactEmail(e.target.value)} required/></Field>
-            <Field id="intake-url" label="Website URL"><Input type="url" placeholder="https://example.com" value={websiteUrl} onChange={(e)=>setWebsiteUrl(e.target.value)} required/></Field>
-            <Field id="intake-reference" label="Email / authorization document reference" hint="Email subject, received date or internal reference; do not store sensitive document contents here."><Input value={documentReference} onChange={(e)=>setDocumentReference(e.target.value)}/></Field>
-            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSqlInjection} onChange={(e)=>setIncludeSqlInjection(e.target.checked)}/> Also request the currently available bounded SQL injection assessment (requires separate scope approval).</label>
-            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeReflectedXss} onChange={(e)=>setIncludeReflectedXss(e.target.checked)}/> Also request safe reflected-input / HTML-context checks (inert non-executable payload only; requires separate scope approval).</label>
-            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSsrfCallback} onChange={(e)=>setIncludeSsrfCallback(e.target.checked)}/> Also request SSRF callback verification (GET-only URL parameters; sends only to our configured public HTTPS callback receiver; no internal/private address probing).</label>
-            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeApiSecurity} onChange={(e)=>setIncludeApiSecurity(e.target.checked)}/> Also request read-only API authentication/IDOR checks (requires two owner-provided least-privilege test identities and synthetic staging resource paths).</label>
-            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDatabaseMetadata} onChange={(e)=>setIncludeDatabaseMetadata(e.target.checked)}/> Also request read-only PostgreSQL metadata review (requires a dedicated read-only DB role, TLS connection and operator-allowlisted database host).</label>
-            <div className="flex justify-end md:col-span-2"><Button type="submit" loading={addWebsite.isPending} disabled={!organizationId || !companyName.trim() || !contactName.trim() || !contactEmail.trim() || !websiteUrl.trim()}>Add to review queue</Button></div>
+            <Field id="intake-company" label="Company name (optional)"><Input placeholder="Defaults to website host" value={companyName} onChange={(e) => setCompanyName(e.target.value)} /></Field>
+            <Field id="intake-contact" label="Contact person (optional)"><Input placeholder="Defaults to email name" value={contactName} onChange={(e) => setContactName(e.target.value)} /></Field>
+            <Field id="intake-email" label="Business email"><Input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} required /></Field>
+            <Field id="intake-url" label="Website URL"><Input type="url" placeholder="https://example.com" value={websiteUrl} onChange={(e) => setWebsiteUrl(e.target.value)} required /></Field>
+            <Field id="intake-reference" label="Email / authorization document reference" hint="Email subject, received date or internal reference; do not store sensitive document contents here."><Input value={documentReference} onChange={(e) => setDocumentReference(e.target.value)} /></Field>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSqlInjection} onChange={(e) => setIncludeSqlInjection(e.target.checked)} /> Also request the currently available bounded SQL injection assessment (requires separate scope approval).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeReflectedXss} onChange={(e) => setIncludeReflectedXss(e.target.checked)} /> Also request safe reflected-input / HTML-context checks (inert non-executable payload only; requires separate scope approval).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSsrfCallback} onChange={(e) => setIncludeSsrfCallback(e.target.checked)} /> Also request SSRF callback verification (GET-only URL parameters; sends only to our configured public HTTPS callback receiver; no internal/private address probing).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeApiSecurity} onChange={(e) => setIncludeApiSecurity(e.target.checked)} /> Also request read-only API authentication/IDOR checks (configured by admin below).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDatabaseMetadata} onChange={(e) => setIncludeDatabaseMetadata(e.target.checked)} /> Also request read-only PostgreSQL metadata review (configured by admin below).</label>
+            <label className="flex items-center gap-2 text-sm font-medium text-fg md:col-span-2"><input type="checkbox" checked={approveImmediately} onChange={(e) => setApproveImmediately(e.target.checked)} /> Approve immediately (manual authorization review already completed).</label>
+            <div className="flex justify-end md:col-span-2"><Button type="submit" loading={addWebsite.isPending} disabled={!organizationId || !contactEmail.trim() || !websiteUrl.trim()}>{approveImmediately ? 'Add & approve website' : 'Add to review queue'}</Button></div>
           </form>
         </CardContent>
       </Card>
       <FormError error={query.error} />
       <div className="space-y-4">
-        {query.data?.items.length === 0 && <Card><EmptyState icon={ClipboardCheck} title="No websites awaiting review" description="Add a website after receiving a client's email and authorization document." /></Card>}
+        {query.data?.items.length === 0 && <Card><EmptyState icon={ClipboardCheck} title="No websites awaiting review" description="Submitted client websites appear here for review and security configuration." /></Card>}
         {query.data?.items.map((item) => (
           <Card key={item.id}>
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div><CardTitle>{item.companyName}</CardTitle><CardDescription>{item.organizationName} · {item.contactName} · {item.contactEmail}</CardDescription></div>
-                <Badge tone={item.status === 'PENDING_REVIEW' ? 'warn' : item.status === 'APPROVED' ? 'ok' : 'danger'}>{item.status.replaceAll('_',' ')}</Badge>
+                <Badge tone={item.status === 'PENDING_REVIEW' ? 'warn' : item.status === 'APPROVED' ? 'ok' : 'danger'}>{item.status.replaceAll('_', ' ')}</Badge>
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
               <p className="break-all font-mono text-sm">{item.websiteUrl}</p>
-              <p className="text-xs text-muted">Requested scope: {item.requestedScope.join(', ')}</p>
-              <div className="flex flex-wrap gap-2">{item.requestedModules.map((m) => <Badge key={m}>{MODULE_LABELS[m] ?? m}</Badge>)}</div>
-              <p className="text-xs text-muted">Email document reference: {item.documentReference || 'Not supplied'} · Document receipt must be confirmed manually.</p>
+              <div className="flex flex-wrap gap-2 text-xs text-muted">
+                <span>Requested scope: {item.requestedScope.join(', ')}</span>
+                {item.passiveScan && (
+                  <>
+                    <span>·</span>
+                    <span>Passive scan: {item.passiveScan.status}{item.passiveScan.overallRiskScore !== null ? ` (Score ${item.passiveScan.overallRiskScore}/100)` : ''}</span>
+                  </>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {item.requestedModules.map((m) => <Badge key={m}>{MODULE_LABELS[m] ?? m}</Badge>)}
+                {item.securityConfig?.apiAuthz.configured && <Badge tone="ok">API credentials configured</Badge>}
+                {item.securityConfig?.dbMetadata.configured && <Badge tone="ok">DB connector configured</Badge>}
+              </div>
+              <p className="text-xs text-muted">Email document reference: {item.documentReference || 'Not supplied'}</p>
+
+              <AdminSecurityConfigPanel item={item} onUpdated={refresh} />
+
               {item.status === 'PENDING_REVIEW' && (
                 <div className="grid gap-3 border-t border-border pt-3 md:grid-cols-2">
-                  <Field id={item.id+'-scope'} label="Approved scope"><Input value={scope[item.id] ?? item.websiteHost} onChange={(e)=>setScope((s)=>({...s,[item.id]:e.target.value}))}/></Field>
-                  <Field id={item.id+'-notes'} label="Manual review notes"><Textarea rows={2} value={notes[item.id] ?? ''} onChange={(e)=>setNotes((s)=>({...s,[item.id]:e.target.value}))}/></Field>
-                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={received[item.id] ?? false} onChange={(e)=>setReceived((s)=>({...s,[item.id]:e.target.checked}))}/> Authorization document received and manually reviewed</label>
+                  <Field id={item.id + '-scope'} label="Approved scope"><Input value={scope[item.id] ?? item.websiteHost} onChange={(e) => setScope((s) => ({ ...s, [item.id]: e.target.value }))} /></Field>
+                  <Field id={item.id + '-notes'} label="Manual review notes"><Textarea rows={2} value={notes[item.id] ?? ''} onChange={(e) => setNotes((s) => ({ ...s, [item.id]: e.target.value }))} /></Field>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={received[item.id] ?? false} onChange={(e) => setReceived((s) => ({ ...s, [item.id]: e.target.checked }))} /> Authorization document received and manually reviewed</label>
                   <div className="flex flex-wrap justify-end gap-2 md:col-span-2">
-                    <Button variant="secondary" onClick={()=>reject.mutate(item)} loading={reject.isPending}>Reject</Button>
-                    <Button onClick={()=>approve.mutate({item,reviewNotes:notes[item.id] || ''})} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m)=>['PASSIVE_WEBSITE_SCAN','SQL_INJECTION_SAFE','XSS_REFLECTION_SAFE'].includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
+                    <Button variant="secondary" onClick={() => reject.mutate(item)} loading={reject.isPending}>Reject</Button>
+                    <Button onClick={() => approve.mutate({ item, reviewNotes: notes[item.id] || '' })} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
                   </div>
                 </div>
               )}

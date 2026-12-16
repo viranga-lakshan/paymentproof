@@ -1,6 +1,9 @@
 import { prisma } from '@paymentproof/database';
 import { describe, expect, it } from 'vitest';
-import { call, enableMfa, inDays, signupWithOrg, startLabSite, targetInput, type Client } from './helpers';
+import { call, createLegacyTestApp, enableMfa, inDays, signupWithOrg as baseSignupWithOrg, startLabSite, targetInput, type Client } from './helpers';
+
+const legacyApp = createLegacyTestApp();
+const signupWithOrg = (orgName?: string) => baseSignupWithOrg(orgName, legacyApp);
 
 /**
  * End-to-end coverage of the deep-testing execution engine (engine.ts): a
@@ -52,6 +55,7 @@ describe('deep-assessment execution engine', () => {
     const html = '<html><head></head><body><form method="post"><input name="x"></form><script src="/vendor/jquery-1.9.1.min.js"></script></body></html>';
     const { targetId, site } = await labTarget(c, html);
     try {
+      await call(c, 'patch', `/api/v1/targets/${targetId}/lab-merchant`, { insecureMode: true }).expect(200);
       const created = await call(c, 'post', '/api/v1/assessments', {
         targetId,
         name: 'Full deep review',
@@ -92,13 +96,13 @@ describe('deep-assessment execution engine', () => {
     }
   }, 25_000);
 
-  it('demonstrates the fixed/secure path once insecureMode is turned off', async () => {
+  it('demonstrates the fixed/secure path when insecureMode is false (the default)', async () => {
     const c = await signupWithOrg();
     const { targetId, site } = await labTarget(c, '<html><body>ok</body></html>');
     try {
       const merchantRes = await call(c, 'get', `/api/v1/targets/${targetId}/lab-merchant`).expect(200);
+      expect(merchantRes.body.labMerchant.insecureMode).toBe(false);
       await call(c, 'patch', `/api/v1/targets/${targetId}/lab-merchant`, { insecureMode: false }).expect(200);
-      expect(merchantRes.body.labMerchant.insecureMode).toBe(true); // confirms the default really was vulnerable before this toggle
 
       const created = await call(c, 'post', '/api/v1/assessments', {
         targetId, name: 'Fixed-build retest', mode: 'DEEP', allowedMethods: ['PAYMENT_LOGIC'],

@@ -173,22 +173,23 @@ function EmptyChart({ text }: { text: string }) {
 
 function GettingStarted() {
   const { me } = useSession();
+  const intakeHref = me.user.platformRole === 'SUPER_ADMIN' ? '/admin/deep-scans' : '/deep-scans';
   const steps = [
     { done: true, label: 'Create your organization' },
     { done: me.user.mfaEnabled, label: 'Enable multi-factor authentication', href: '/settings#mfa' },
-    { done: false, label: 'Register a website you own or are authorized to test', href: '/targets/new' },
-    { done: false, label: 'Verify domain ownership (DNS TXT or well-known file)' },
-    { done: false, label: 'Approve the target and create a scoped assessment' },
+    { done: false, label: 'Submit a website you own or are authorized to test', href: intakeHref },
+    { done: false, label: 'Complete manual authorization and scope review' },
+    { done: false, label: 'Run approved passive or deep security checks', href: '/scanner' },
   ];
   return (
     <Card className="mt-6">
       <CardHeader>
         <div>
           <CardTitle>Get started</CardTitle>
-          <CardDescription>PaymentProof only tests targets whose ownership has been verified and approved.</CardDescription>
+          <CardDescription>PaymentProof only tests websites whose authorization and scope have been reviewed and approved.</CardDescription>
         </div>
-        <Link href="/targets/new" className={buttonVariants({ size: 'sm' })}>
-          Add target
+        <Link href={intakeHref} className={buttonVariants({ size: 'sm' })}>
+          {me.user.platformRole === 'SUPER_ADMIN' ? 'Website intake' : 'View scope'}
         </Link>
       </CardHeader>
       <CardContent>

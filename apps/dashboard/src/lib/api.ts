@@ -41,7 +41,7 @@ async function csrfToken(): Promise<string> {
   return body.csrfToken;
 }
 
-type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export async function api<T>(path: string, opts: { method?: Method; body?: unknown; query?: Record<string, string | number | undefined>; org?: boolean } = {}): Promise<T> {
   const method = opts.method ?? 'GET';

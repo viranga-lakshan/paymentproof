@@ -833,6 +833,7 @@ model DeepScanRequest {
   approvedBy   User?        @relation("DeepScanRequestApprover", fields: [approvedById], references: [id], onDelete: SetNull)
   runs         DeepScanRun[]
   ssrfCallbackTokens SsrfCallbackToken[]
+  securityConfig WebsiteSecurityConfig?
 
   @@index([organizationId, createdAt])
   @@index([status, createdAt])
@@ -902,4 +903,29 @@ model DeepScanReport {
 
   @@index([organizationId, createdAt])
   @@index([runId, createdAt])
+}
+
+model WebsiteSecurityConfig {
+  id                       String   @id @default(uuid()) @db.Uuid
+  requestId                String   @unique @db.Uuid
+  organizationId           String   @db.Uuid
+  passiveScanId            String?  @db.Uuid
+  sqlInjectionEnabled      Boolean  @default(false)
+  xssReflectionEnabled     Boolean  @default(false)
+  ssrfCallbackEnabled      Boolean  @default(false)
+  apiAuthzEnabled          Boolean  @default(false)
+  databaseMetadataEnabled  Boolean  @default(false)
+  approvedScope            Json
+  apiAuthzConfigEnc        String?
+  apiAuthzConfigured       Boolean  @default(false)
+  dbMetadataConfigEnc      String?
+  dbMetadataConfigured     Boolean  @default(false)
+  dbConnectionTimeoutMs    Int      @default(5000)
+  updatedById              String?  @db.Uuid
+  createdAt                DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt                DateTime @updatedAt @db.Timestamptz(3)
+
+  request DeepScanRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, updatedAt])
 }

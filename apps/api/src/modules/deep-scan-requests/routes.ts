@@ -1,4 +1,4 @@
-import { prisma } from '@paymentproof/database';
+import { prisma, type Prisma } from '@paymentproof/database';
 import { httpUrlSchema, z } from '@paymentproof/validation';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
@@ -7,13 +7,22 @@ import { normalizeHost, normalizeHostPattern, SecretBox } from '@paymentproof/se
 import { config } from '../../config/env';
 import { audit } from '../../lib/audit';
 import { tenant } from '../../lib/context';
-import { forbidden, notFound, unprocessable } from '../../lib/errors';
+import { AppError, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { logger } from '../../lib/logger';
 import { parse } from '../../lib/validate';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
 import { publicScanLimiter } from '../../middleware/rate-limit';
+import { PublicScanError, runPublicScan } from '../public-scan/engine';
 import { renderAssessmentPdf } from './pdf-report';
 import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
 import { runDatabaseMetadataReview } from './database-metadata';
+import {
+  decryptApiAuthzConfig,
+  encryptApiAuthzConfig,
+  encryptDbMetadataConfig,
+  ensureWebsiteSecurityConfig,
+  serializeMaskedWebsiteConfig,
+} from './website-config';
 
 export const deepScanRequestsRouter = Router();
 const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA'] as const;
@@ -31,6 +40,13 @@ type DeepScanRequestRow = {
   reviewNotes: string | null; status: string; approvedScope: string[] | null; approvedModules: string[] | null;
   approvedAt: Date | null; expiresAt: Date | null; createdAt: Date; organizationName?: string;
 };
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function assertUuid(id: string | undefined, resource: string): string {
+  if (!id || !UUID_RE.test(id)) throw notFound(resource);
+  return id;
+}
 
 function requirePlatformAdmin(req: Request, _res: Response, next: NextFunction) {
   if (req.ctx.user?.platformRole !== 'SUPER_ADMIN') return next(forbidden('Platform administrator access required', 'PLATFORM_ADMIN_REQUIRED'));
@@ -99,15 +115,111 @@ deepScanRequestsRouter.get('/', requireAuth(), requireOrg, requirePermission('pu
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'SELECT * FROM "DeepScanRequest" WHERE "organizationId"=$1::uuid ORDER BY "createdAt" DESC LIMIT 100', org.id,
   );
-  res.json({ items: rows });
+  const configs = rows.length
+    ? await prisma.websiteSecurityConfig.findMany({
+        where: { requestId: { in: rows.map((r) => r.id) }, organizationId: org.id },
+        select: { requestId: true, passiveScanId: true },
+      })
+    : [];
+  const passiveIds = configs.map((c) => c.passiveScanId).filter((id): id is string => Boolean(id));
+  const passiveScans = passiveIds.length
+    ? await prisma.publicScan.findMany({
+        where: { id: { in: passiveIds }, organizationId: org.id },
+        select: { id: true, status: true, overallRiskScore: true, completedAt: true, error: true },
+      })
+    : [];
+  const cfgByReq = new Map(configs.map((c) => [c.requestId, c]));
+  const scanById = new Map(passiveScans.map((s) => [s.id, s]));
+  res.json({
+    items: rows.map((row) => {
+      const cfg = cfgByReq.get(row.id);
+      const scan = cfg?.passiveScanId ? scanById.get(cfg.passiveScanId) ?? null : null;
+      return { ...row, passiveScan: scan };
+    }),
+  });
+});
+
+const clientSubmitSchema = z.object({
+  websiteUrl: httpUrlSchema,
+  email: z.email().trim().toLowerCase().max(254),
+});
+
+/**
+ * Simple client website submission: clients only supply Website URL + Email.
+ * Validates the public domain, creates a PENDING_REVIEW intake record for the
+ * admin dashboard, runs a read-only Passive Website Scan, and notifies admins.
+ */
+deepScanRequestsRouter.post('/submit', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
+  const { user, org } = tenant(req);
+  const input = parse(clientSubmitSchema, req.body);
+  const websiteHost = hostOf(input.websiteUrl);
+  const id = randomUUID();
+  const companyName = websiteHost;
+  const contactName = input.email.split('@')[0]?.slice(0, 150) || 'Client Contact';
+  const requestedModules = ['PASSIVE_WEBSITE_SCAN'];
+
+  const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,FALSE) RETURNING *',
+    id, org.id, user.id, companyName, contactName, input.email,
+    input.websiteUrl, websiteHost, JSON.stringify([websiteHost]), JSON.stringify(requestedModules),
+  );
+
+  const passiveScan = await prisma.publicScan.create({
+    data: { organizationId: org.id, createdById: user.id, url: input.websiteUrl, host: websiteHost, status: 'RUNNING', modules: [] },
+  });
+  await ensureWebsiteSecurityConfig(id, org.id, [websiteHost], passiveScan.id);
+
+  // Notify platform admins (best-effort).
+  const admins = await prisma.user.findMany({ where: { platformRole: 'SUPER_ADMIN' }, select: { id: true }, take: 20 });
+  if (admins.length) {
+    await prisma.notification.createMany({
+      data: admins.map((admin) => ({
+        organizationId: org.id,
+        userId: admin.id,
+        type: 'WEBSITE_REVIEW_PENDING',
+        title: `New website awaiting review: ${websiteHost}`,
+        body: `Submitted by ${input.email} (${input.websiteUrl}). Passive scan started; review and configure modules in Deep Scan Reviews.`,
+      })),
+    }).catch(() => undefined);
+  }
+
+  await audit(req, {
+    action: 'deepscan.client_submitted',
+    entityType: 'DeepScanRequest',
+    entityId: id,
+    organizationId: org.id,
+    metadata: { websiteHost, passiveScanId: passiveScan.id },
+  });
+
+  // Trigger read-only passive scan only (never runs intrusive active checks).
+  void (async () => {
+    try {
+      const report = await runPublicScan(input.websiteUrl, { maxPages: 12, maxDepth: 2, allowedHostPatterns: [websiteHost] });
+      await prisma.publicScan.update({
+        where: { id: passiveScan.id },
+        data: { status: 'COMPLETED', host: report.host, modules: report.modules as unknown as Prisma.InputJsonValue, overallRiskScore: report.overallRiskScore, completedAt: new Date() },
+      });
+    } catch (err) {
+      const message = err instanceof PublicScanError ? err.message : 'The passive scan could not be completed';
+      await prisma.publicScan.update({
+        where: { id: passiveScan.id },
+        data: { status: 'FAILED', error: message, completedAt: new Date() },
+      }).catch(() => undefined);
+    }
+  })().catch((err) => logger.error({ err, scanId: passiveScan.id }, 'client submission passive scan failed'));
+
+  res.status(201).json({
+    request: rows[0],
+    passiveScan: { id: passiveScan.id, status: passiveScan.status, url: passiveScan.url, host: passiveScan.host },
+  });
 });
 
 
 
 const adminCreateSchema = z.object({
   organizationId: z.uuid(),
-  companyName: z.string().trim().min(2).max(200),
-  contactName: z.string().trim().min(2).max(150),
+  companyName: z.string().trim().min(2).max(200).optional(),
+  contactName: z.string().trim().min(2).max(150).optional(),
   contactEmail: z.email().trim().toLowerCase().max(254),
   websiteUrl: httpUrlSchema,
   documentReference: z.string().trim().max(500).optional(),
@@ -116,6 +228,9 @@ const adminCreateSchema = z.object({
   includeSsrfCallback: z.boolean().default(false),
   includeApiSecurity: z.boolean().default(false),
   includeDatabaseMetadata: z.boolean().default(false),
+  approveImmediately: z.boolean().default(false),
+  reviewNotes: z.string().trim().min(5).max(4000).optional(),
+  validityDays: z.number().int().min(1).max(30).default(7),
 });
 
 deepScanRequestsRouter.get('/admin/organizations', requireAuth(), requirePlatformAdmin, async (_req, res) => {
@@ -130,16 +245,58 @@ deepScanRequestsRouter.get('/admin/organizations', requireAuth(), requirePlatfor
 deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
   const user = platformUser(req);
   const input = parse(adminCreateSchema, req.body);
-  const organization = await prisma.organization.findUnique({ where: { id: input.organizationId }, select: { id: true } });
+  const organization = await prisma.organization.findUnique({ where: { id: input.organizationId }, select: { id: true, name: true } });
   if (!organization) throw notFound('Organization');
   const websiteHost = hostOf(input.websiteUrl);
+  const companyName = input.companyName || websiteHost || organization.name;
+  const contactName = input.contactName || input.contactEmail.split('@')[0]?.slice(0, 150) || 'Authorized Contact';
   const id = randomUUID();
   const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : [])];
+  if (input.approveImmediately) {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
+    const scope = safeScope([websiteHost], websiteHost);
+    const notes = input.reviewNotes ?? 'Manually reviewed and approved by platform administrator upon client intake.';
+    const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+      'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference","status","documentsReceived","approvedScope","approvedModules","reviewNotes","approvedById","approvedAt","expiresAt","updatedAt") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11,\'APPROVED\',TRUE,$9::jsonb,$10::jsonb,$12,$3::uuid,$13,$14,$13) RETURNING *',
+      id, input.organizationId, user.id, companyName, contactName, input.contactEmail,
+      input.websiteUrl, websiteHost, JSON.stringify(scope), JSON.stringify(requestedModules), input.documentReference ?? null,
+      notes, now, expiresAt,
+    );
+    await prisma.websiteSecurityConfig.upsert({
+      where: { requestId: id },
+      create: {
+        id: randomUUID(),
+        requestId: id,
+        organizationId: input.organizationId,
+        approvedScope: scope,
+        sqlInjectionEnabled: input.includeSqlInjection,
+        xssReflectionEnabled: input.includeReflectedXss,
+        ssrfCallbackEnabled: input.includeSsrfCallback,
+        apiAuthzEnabled: input.includeApiSecurity,
+        databaseMetadataEnabled: input.includeDatabaseMetadata,
+        updatedById: user.id,
+      },
+      update: {
+        approvedScope: scope,
+        sqlInjectionEnabled: input.includeSqlInjection,
+        xssReflectionEnabled: input.includeReflectedXss,
+        ssrfCallbackEnabled: input.includeSsrfCallback,
+        apiAuthzEnabled: input.includeApiSecurity,
+        databaseMetadataEnabled: input.includeDatabaseMetadata,
+        updatedById: user.id,
+      },
+    });
+    await audit(req, { action: 'deepscan.admin_created', entityType: 'DeepScanRequest', entityId: id, organizationId: input.organizationId, metadata: { websiteHost, requestedModules, documentReference: input.documentReference ?? null } });
+    await audit(req, { action: 'deepscan.approved', entityType: 'DeepScanRequest', entityId: id, organizationId: input.organizationId, metadata: { approvedScope: scope, approvedModules: requestedModules, expiresAt } });
+    return res.status(201).json({ request: rows[0] });
+  }
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11) RETURNING *',
-    id, input.organizationId, user.id, input.companyName, input.contactName, input.contactEmail,
+    id, input.organizationId, user.id, companyName, contactName, input.contactEmail,
     input.websiteUrl, websiteHost, JSON.stringify([websiteHost]), JSON.stringify(requestedModules), input.documentReference ?? null,
   );
+  await ensureWebsiteSecurityConfig(id, input.organizationId, [websiteHost]);
   await audit(req, { action: 'deepscan.admin_created', entityType: 'DeepScanRequest', entityId: id, organizationId: input.organizationId, metadata: { websiteHost, requestedModules, documentReference: input.documentReference ?? null } });
   res.status(201).json({ request: rows[0] });
 });
@@ -159,31 +316,41 @@ deepScanRequestsRouter.get('/runs', requireAuth(), requireOrg, requirePermission
     }) : [];
     const callbackHits = ssrfCallbacks.reduce((sum, callback) => sum + callback.hitCount, 0);
     const findings = Array.isArray(result.findings) ? [...result.findings] : [];
+    let moduleStatuses = Array.isArray(result.moduleStatuses) ? [...result.moduleStatuses] : undefined;
     if (callbackHits > 0 && !findings.some((finding) => finding && typeof finding === 'object' && 'code' in finding && (finding as {code: unknown}).code === 'SSRF_CALLBACK_CONFIRMED')) {
       findings.push({
         code: 'SSRF_CALLBACK_CONFIRMED',
         title: 'Server-side request reached the controlled callback receiver',
         severity: 'HIGH',
         confidence: 'HIGH',
+        classification: 'CONFIRMED',
         description: 'The operator-controlled external callback endpoint received a request associated with this assessment token. This confirms an outbound request from the target environment, but does not prove access to an internal service or private data.',
         recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
         evidence: { callbackHits, firstSeenAt: ssrfCallbacks.find((callback) => callback.firstSeenAt)?.firstSeenAt?.toISOString() ?? null, lastSeenAt: ssrfCallbacks.find((callback) => callback.lastSeenAt)?.lastSeenAt?.toISOString() ?? null },
       });
     }
-    return { ...run, results: { ...result, findings }, ssrfCallbacks };
+    if (callbackHits > 0 && moduleStatuses) {
+      moduleStatuses = moduleStatuses.map((mod) =>
+        mod && typeof mod === 'object' && (mod as { module?: string }).module === 'SSRF_CALLBACK_SAFE'
+          ? { ...(mod as Record<string, unknown>), status: 'COMPLETED', findingCount: Math.max(1, Number((mod as { findingCount?: number }).findingCount ?? 0)) }
+          : mod,
+      );
+    }
+    return { ...run, results: { ...result, findings, ...(moduleStatuses ? { moduleStatuses } : {}) }, ssrfCallbacks };
   }));
   res.json({ items });
 });
 
 deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
+  const runId = assertUuid(req.params.runId, 'Assessment run');
   const userId = req.ctx.user!.id;
   const rows = await prisma.$queryRawUnsafe<Array<{
     id: string; requestId: string; status: string; results: unknown; completedAt: Date | null;
     websiteHost: string; companyName: string;
   }>>(
     'SELECT r."id",r."requestId",r."status",r."results",r."completedAt",d."websiteHost",d."companyName" FROM "DeepScanRun" r JOIN "DeepScanRequest" d ON d."id"=r."requestId" WHERE r."id"=$1::uuid AND r."organizationId"=$2::uuid AND d."organizationId"=$2::uuid LIMIT 1',
-    req.params.runId, org.id,
+    runId, org.id,
   );
   const run = rows[0];
   if (!run) throw notFound('Assessment run');
@@ -200,15 +367,22 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
     select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true },
   }) : [];
   const callbackHits = callbackRecords.reduce((sum, callback) => sum + callback.hitCount, 0);
-  if (callbackHits > 0) findings.push({
+  if (callbackHits > 0 && !findings.some((finding) => finding.code === 'SSRF_CALLBACK_CONFIRMED')) findings.push({
     code: 'SSRF_CALLBACK_CONFIRMED',
     title: 'Server-side request reached the controlled callback receiver',
     severity: 'HIGH',
     confidence: 'HIGH',
     description: 'The operator-controlled external callback endpoint received a request associated with this assessment token. This confirms an outbound request from the target environment, but does not prove access to an internal service or private data.',
     recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
-    evidence: { callbackHits },
+    evidence: {
+      callbackHits,
+      firstSeenAt: callbackRecords.find((callback) => callback.firstSeenAt)?.firstSeenAt?.toISOString() ?? null,
+      lastSeenAt: callbackRecords.find((callback) => callback.lastSeenAt)?.lastSeenAt?.toISOString() ?? null,
+    },
   });
+  const moduleStatuses = Array.isArray(result.moduleStatuses)
+    ? (result.moduleStatuses as Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>)
+    : undefined;
   const report = renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
@@ -218,6 +392,7 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
     status: run.status,
     summary: String(result.summary ?? 'Assessment completed; see finding list.'),
     scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
+    moduleStatuses,
     findings,
   });
   const snapshot = {
@@ -226,7 +401,7 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
     scopeNote: String(result.scopeNote ?? '') + findingDeltaNote(result.findingDelta), findings, callbackObservations: callbackRecords, findingDelta: result.findingDelta ?? null, reportSha256: report.sha256,
   };
   const saved = await prisma.deepScanReport.create({
-    data: { id: randomUUID(), organizationId: org.id, runId: run.id, generatedById: userId, sha256: report.sha256, contentBytes: report.bytes, snapshot: JSON.parse(JSON.stringify(snapshot)) },
+    data: { id: randomUUID(), organizationId: org.id, runId: run.id, generatedById: userId, sha256: report.sha256, contentBytes: new Uint8Array(report.bytes), snapshot: JSON.parse(JSON.stringify(snapshot)) },
     select: { id: true, sha256: true, createdAt: true },
   });
   await audit(req, { action: 'deepscan.report.generated', entityType: 'DeepScanReport', entityId: saved.id, organizationId: org.id, metadata: { runId: run.id, sha256: saved.sha256, immutableSnapshot: true } });
@@ -235,8 +410,9 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
 
 deepScanRequestsRouter.get('/reports/:reportId.pdf', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
+  const reportId = assertUuid(req.params.reportId, 'Security report');
   const report = await prisma.deepScanReport.findFirst({
-    where: { id: req.params.reportId, organizationId: org.id },
+    where: { id: reportId, organizationId: org.id },
     select: { id: true, sha256: true, contentBytes: true, createdAt: true },
   });
   if (!report) throw notFound('Security report');
@@ -251,12 +427,13 @@ deepScanRequestsRouter.get('/reports/:reportId.pdf', requireAuth(), requireOrg, 
 
 deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
+  const runId = assertUuid(req.params.runId, 'Assessment run');
   const rows = await prisma.$queryRawUnsafe<Array<{
     id: string; requestId: string; status: string; results: unknown; completedAt: Date | null;
     websiteHost: string; companyName: string;
   }>>(
     'SELECT r."id",r."requestId",r."status",r."results",r."completedAt",d."websiteHost",d."companyName" FROM "DeepScanRun" r JOIN "DeepScanRequest" d ON d."id"=r."requestId" WHERE r."id"=$1::uuid AND r."organizationId"=$2::uuid AND d."organizationId"=$2::uuid LIMIT 1',
-    req.params.runId, org.id,
+    runId, org.id,
   );
   const run = rows[0];
   if (!run) throw notFound('Assessment run');
@@ -267,6 +444,28 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
   const findings = Array.isArray(result.findings)
     ? result.findings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object').slice(0, 100)
     : [];
+  const callbackIds = Array.isArray(result.callbackIds) ? result.callbackIds.filter((id): id is string => typeof id === 'string') : [];
+  const callbackRecords = callbackIds.length ? await prisma.ssrfCallbackToken.findMany({
+    where: { id: { in: callbackIds }, organizationId: org.id },
+    select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true },
+  }) : [];
+  const callbackHits = callbackRecords.reduce((sum, callback) => sum + callback.hitCount, 0);
+  if (callbackHits > 0 && !findings.some((finding) => finding.code === 'SSRF_CALLBACK_CONFIRMED')) findings.push({
+    code: 'SSRF_CALLBACK_CONFIRMED',
+    title: 'Server-side request reached the controlled callback receiver',
+    severity: 'HIGH',
+    confidence: 'HIGH',
+    description: 'The operator-controlled external callback endpoint received a request associated with this assessment token. This confirms an outbound request from the target environment, but does not prove access to an internal service or private data.',
+    recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
+    evidence: {
+      callbackHits,
+      firstSeenAt: callbackRecords.find((callback) => callback.firstSeenAt)?.firstSeenAt?.toISOString() ?? null,
+      lastSeenAt: callbackRecords.find((callback) => callback.lastSeenAt)?.lastSeenAt?.toISOString() ?? null,
+    },
+  });
+  const moduleStatuses = Array.isArray(result.moduleStatuses)
+    ? (result.moduleStatuses as Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>)
+    : undefined;
   const report = renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
@@ -275,7 +474,8 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
     host: run.websiteHost,
     status: run.status,
     summary: String(result.summary ?? 'Assessment completed; see finding list.'),
-    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.'),
+    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
+    moduleStatuses,
     findings,
   });
   res.setHeader('content-type', 'application/pdf');
@@ -288,9 +488,10 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
 
 deepScanRequestsRouter.get('/runs/:runId/callbacks', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
+  const runId = assertUuid(req.params.runId, 'Assessment run');
   const rows = await prisma.$queryRawUnsafe<Array<{ results: unknown }>>(
     'SELECT "results" FROM "DeepScanRun" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
-    req.params.runId, org.id,
+    runId, org.id,
   );
   const run = rows[0];
   if (!run) throw notFound('Assessment run');
@@ -307,22 +508,24 @@ deepScanRequestsRouter.get('/runs/:runId/callbacks', requireAuth(), requireOrg, 
 
 deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
   const owned = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
-    'SELECT "id" FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1', req.params.id, org.id,
+    'SELECT "id" FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1', requestId, org.id,
   );
   if (!owned[0]) throw notFound('Deep scan request');
   const runs = await prisma.$queryRawUnsafe<Array<Record<string, unknown>>>(
     'SELECT "id","status","results","error","startedAt","completedAt","retestOfRunId" FROM "DeepScanRun" WHERE "requestId"=$1::uuid AND "organizationId"=$2::uuid ORDER BY "startedAt" DESC LIMIT 50',
-    req.params.id, org.id,
+    requestId, org.id,
   );
   res.json({ items: runs });
 });
 
 deepScanRequestsRouter.post('/runs/:runId/retest', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
   const { org } = tenant(req);
+  const runId = assertUuid(req.params.runId, 'Previous assessment run');
   const previousRuns = await prisma.$queryRawUnsafe<Array<{ id: string; requestId: string; status: string; results: unknown }>>(
     'SELECT "id","requestId","status","results" FROM "DeepScanRun" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
-    req.params.runId, org.id,
+    runId, org.id,
   );
   const previous = previousRuns[0];
   if (!previous) throw notFound('Previous assessment run');
@@ -365,17 +568,23 @@ const databaseMetadataConfigSchema = z.object({
 
 deepScanRequestsRouter.post('/:id/database-metadata-config', requireAuth(), requireOrg, requirePermission('publicscan.create'), requireMfa, async (req, res) => {
   const { org } = tenant(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
   const input = parse(databaseMetadataConfigSchema, req.body);
   const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
-    req.params.id, org.id,
+    requestId, org.id,
   );
   const request = requests[0];
   if (!request) throw notFound('Deep scan request');
   if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date() || !request.approvedModules?.includes('DATABASE_METADATA')) {
     throw unprocessable('DATABASE_METADATA_NOT_APPROVED', 'Database metadata review requires current explicit administrator approval');
   }
-  const parsedUrl = new URL(input.connectionString);
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(input.connectionString);
+  } catch {
+    throw unprocessable('INVALID_DATABASE_URL', 'Database connection string is not a valid PostgreSQL URL');
+  }
   if (parsedUrl.protocol !== 'postgresql:' && parsedUrl.protocol !== 'postgres:') throw unprocessable('INVALID_DATABASE_URL', 'Only PostgreSQL connection strings are accepted');
   const allowedHosts = config().DB_METADATA_ALLOWED_HOSTS;
   const databaseHostPort = parsedUrl.hostname.toLowerCase() + ':' + (parsedUrl.port || '5432');
@@ -395,10 +604,11 @@ deepScanRequestsRouter.post('/:id/database-metadata-config', requireAuth(), requ
 
 deepScanRequestsRouter.post('/:id/database-metadata-review', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
   const { org } = tenant(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
   const { retestOfRunId } = parse(z.object({ retestOfRunId: z.uuid().optional() }), req.body ?? {});
   const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
-    req.params.id, org.id,
+    requestId, org.id,
   );
   const request = requests[0];
   if (!request) throw notFound('Deep scan request');
@@ -410,7 +620,13 @@ deepScanRequestsRouter.post('/:id/database-metadata-review', publicScanLimiter, 
   const aad = `integration:${org.id}:DATABASE_METADATA_READONLY`;
   const stored = JSON.parse(new SecretBox(config().DATA_ENCRYPTION_KEY).decrypt(integration.configEnc, aad)) as { connectionString: string };
   const parent = await loadRetestParent(retestOfRunId, request.id, org.id, 'database_metadata_readonly');
-  const results = await runDatabaseMetadataReview(stored.connectionString);
+  let results: Awaited<ReturnType<typeof runDatabaseMetadataReview>>;
+  try {
+    results = await runDatabaseMetadataReview(stored.connectionString);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw unprocessable('DATABASE_METADATA_REVIEW_FAILED', error instanceof Error ? error.message : 'Database metadata review could not be completed');
+  }
   const findingDelta = parent ? calculateFindingDelta(results.findings, parent.results) : undefined;
   const runId = randomUUID();
   const storedResults = { module: results.module, summary: results.summary, scopeNote: results.scopeNote, testedParameters: results.tableCount, requestsSent: 0, tested: [], findings: results.findings, database: results.database, roleCount: results.roleCount, tableCount: results.tableCount, extensionCount: results.extensionCount, settings: results.settings, ...(findingDelta ? { findingDelta } : {}) };
@@ -433,10 +649,11 @@ const apiAuthzTestSchema = z.object({
 
 deepScanRequestsRouter.post('/:id/api-authz-test', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
   const { org } = tenant(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
   const input = parse(apiAuthzTestSchema, req.body);
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
-    req.params.id, org.id,
+    requestId, org.id,
   );
   const request = rows[0];
   if (!request) throw notFound('Deep scan request');
@@ -448,11 +665,17 @@ deepScanRequestsRouter.post('/:id/api-authz-test', publicScanLimiter, requireAut
   }
   const { retestOfRunId, ...credentials } = input;
   const parent = await loadRetestParent(retestOfRunId, request.id, org.id, 'api_authz_read_only');
-  const rawResults = await runReadOnlyApiAuthorizationChecks({
-    baseUrl: request.websiteUrl,
-    approvedScope: request.approvedScope ?? [request.websiteHost],
-    ...credentials,
-  });
+  let rawResults: Awaited<ReturnType<typeof runReadOnlyApiAuthorizationChecks>>;
+  try {
+    rawResults = await runReadOnlyApiAuthorizationChecks({
+      baseUrl: request.websiteUrl,
+      approvedScope: request.approvedScope ?? [request.websiteHost],
+      ...credentials,
+    });
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw unprocessable('API_AUTHZ_TEST_FAILED', error instanceof Error ? error.message : 'API authorization check could not reach the approved website');
+  }
   const findingDelta = parent ? calculateFindingDelta(rawResults.findings, parent.results) : undefined;
   const results = { ...rawResults, ...(findingDelta ? { findingDelta } : {}) };
   const runId = randomUUID();
@@ -472,16 +695,17 @@ deepScanRequestsRouter.post('/:id/api-authz-test', publicScanLimiter, requireAut
 
 deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
   const { org } = tenant(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
   const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
-    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1', req.params.id, org.id,
+    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1', requestId, org.id,
   );
   const request = requests[0];
   if (!request) throw notFound('Deep scan request');
   if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'This request is not approved or its access window has expired');
   }
-  if (!request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE'].includes(module))) {
-    throw unprocessable('MODULE_NOT_APPROVED', 'No supported active verification module was included in the approved modules');
+  if (!request.approvedModules?.some((module) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(module))) {
+    throw unprocessable('MODULE_NOT_APPROVED', 'No supported verification module was included in the approved modules');
   }
 
   // The partial unique index and ON CONFLICT make this safe under concurrent
@@ -498,18 +722,430 @@ deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requir
   res.status(202).json({ run: { id, status: 'QUEUED' } });
 });
 
+function extractDiscoveredEndpoints(modulesValue: unknown): string[] {
+  if (!Array.isArray(modulesValue)) return [];
+  const found = new Set<string>();
+  const addPath = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    if (trimmed.startsWith('/')) {
+      found.add(trimmed.split('?')[0]!);
+    } else if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      try {
+        const u = new URL(trimmed);
+        if (u.pathname.startsWith('/')) found.add(u.pathname);
+      } catch { /* ignore */ }
+    }
+  };
+  for (const mod of modulesValue) {
+    if (!mod || typeof mod !== 'object') continue;
+    const data = (mod as { data?: unknown }).data;
+    if (!data || typeof data !== 'object') continue;
+    const apiDiscovery = (data as { apiDiscovery?: unknown }).apiDiscovery;
+    if (Array.isArray(apiDiscovery)) {
+      for (const entry of apiDiscovery) {
+        if (entry && typeof entry === 'object') addPath((entry as { endpoint?: unknown }).endpoint);
+      }
+    }
+    const surfaceRoutes = (data as { discoveredApiRoutes?: unknown }).discoveredApiRoutes;
+    if (Array.isArray(surfaceRoutes)) {
+      for (const route of surfaceRoutes) addPath(route);
+    }
+  }
+  return [...found].slice(0, 30);
+}
+
 deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async (_req, res) => {
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'SELECT d.*,o."name" AS "organizationName" FROM "DeepScanRequest" d JOIN "Organization" o ON o."id"=d."organizationId" ORDER BY CASE WHEN d."status"=\'PENDING_REVIEW\' THEN 0 ELSE 1 END,d."createdAt" DESC LIMIT 200',
   );
-  res.json({ items: rows });
+  const configs = rows.length
+    ? await prisma.websiteSecurityConfig.findMany({ where: { requestId: { in: rows.map((r) => r.id) } } })
+    : [];
+  const passiveIds = configs.map((c) => c.passiveScanId).filter((id): id is string => Boolean(id));
+  const passiveScans = passiveIds.length
+    ? await prisma.publicScan.findMany({
+        where: { id: { in: passiveIds } },
+        select: { id: true, status: true, overallRiskScore: true, completedAt: true, error: true, modules: true },
+      })
+    : [];
+  const hosts = [...new Set(rows.map((r) => r.websiteHost))];
+  const fallbackScans = hosts.length
+    ? await prisma.publicScan.findMany({
+        where: { host: { in: hosts }, status: 'COMPLETED' },
+        orderBy: { completedAt: 'desc' },
+        take: 100,
+        select: { id: true, organizationId: true, host: true, status: true, overallRiskScore: true, completedAt: true, error: true, modules: true },
+      })
+    : [];
+  const cfgByReq = new Map(configs.map((c) => [c.requestId, c]));
+  const scanById = new Map(passiveScans.map((s) => [s.id, s]));
+  const runRows = rows.length
+    ? await prisma.deepScanRun.findMany({
+        where: { requestId: { in: rows.map((r) => r.id) } },
+        orderBy: { startedAt: 'desc' },
+        take: 400,
+        select: { id: true, requestId: true, status: true, startedAt: true, completedAt: true, error: true, results: true },
+      })
+    : [];
+  const latestRunByReq = new Map<string, (typeof runRows)[number]>();
+  for (const runRow of runRows) {
+    if (!latestRunByReq.has(runRow.requestId)) latestRunByReq.set(runRow.requestId, runRow);
+  }
+  res.json({
+    items: rows.map((row) => {
+      const cfg = cfgByReq.get(row.id);
+      const linkedScan = cfg?.passiveScanId ? scanById.get(cfg.passiveScanId) ?? null : null;
+      const fallback = !linkedScan
+        ? fallbackScans.find((s) => s.organizationId === row.organizationId && s.host === row.websiteHost) ?? null
+        : null;
+      const passiveScan = linkedScan ?? fallback;
+      const latestRun = latestRunByReq.get(row.id) ?? null;
+      const runEndpoints = latestRun?.results && typeof latestRun.results === 'object' && Array.isArray((latestRun.results as { discoveredApiEndpoints?: unknown[] }).discoveredApiEndpoints)
+        ? ((latestRun.results as { discoveredApiEndpoints: unknown[] }).discoveredApiEndpoints).filter((x): x is string => typeof x === 'string')
+        : [];
+      const scanEndpoints = passiveScan ? extractDiscoveredEndpoints(passiveScan.modules) : [];
+      const discoveredApiEndpoints = [...new Set([...scanEndpoints, ...runEndpoints])].slice(0, 30);
+      return {
+        ...row,
+        discoveredApiEndpoints,
+        latestRun,
+        securityConfig: cfg ? serializeMaskedWebsiteConfig(cfg) : {
+          requestId: row.id,
+          passiveScanId: null,
+          sqlInjectionEnabled: Boolean(row.approvedModules?.includes('SQL_INJECTION_SAFE')),
+          xssReflectionEnabled: Boolean(row.approvedModules?.includes('XSS_REFLECTION_SAFE')),
+          ssrfCallbackEnabled: Boolean(row.approvedModules?.includes('SSRF_CALLBACK_SAFE')),
+          apiAuthzEnabled: Boolean(row.approvedModules?.includes('API_SECURITY')),
+          databaseMetadataEnabled: Boolean(row.approvedModules?.includes('DATABASE_METADATA')),
+          approvedScope: row.approvedScope ?? [row.websiteHost],
+          dbConnectionTimeoutMs: 5000,
+          ssrfCallbackServiceConfigured: Boolean(config().SSRF_CALLBACK_BASE_URL),
+          apiAuthz: { configured: false },
+          dbMetadata: { configured: false, timeoutMs: 5000 },
+        },
+        passiveScan: passiveScan
+          ? {
+              id: passiveScan.id,
+              status: passiveScan.status,
+              overallRiskScore: passiveScan.overallRiskScore,
+              completedAt: passiveScan.completedAt,
+              error: passiveScan.error,
+            }
+          : null,
+      };
+    }),
+  });
+});
+
+const adminConfigSchema = z.object({
+  sqlInjectionEnabled: z.boolean(),
+  xssReflectionEnabled: z.boolean(),
+  ssrfCallbackEnabled: z.boolean(),
+  apiAuthzEnabled: z.boolean(),
+  databaseMetadataEnabled: z.boolean(),
+  approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20).optional(),
+  dbConnectionTimeoutMs: z.number().int().min(1000).max(15000).optional(),
+  companyName: z.string().trim().min(2).max(200).optional(),
+  contactName: z.string().trim().min(2).max(150).optional(),
+  contactEmail: z.email().trim().toLowerCase().max(254).optional(),
+  documentReference: z.string().trim().max(500).optional(),
+});
+
+deepScanRequestsRouter.get('/admin/:id/config', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  const cfg = await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
+  res.json({ config: serializeMaskedWebsiteConfig(cfg) });
+});
+
+deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const user = platformUser(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const input = parse(adminConfigSchema, req.body);
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  const scope = safeScope(input.approvedScope ?? [found.websiteHost], found.websiteHost);
+  if (!scope.includes(found.websiteHost)) throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the website host');
+  await ensureWebsiteSecurityConfig(found.id, found.organizationId, scope);
+  const updated = await prisma.websiteSecurityConfig.update({
+    where: { requestId: found.id },
+    data: {
+      sqlInjectionEnabled: input.sqlInjectionEnabled,
+      xssReflectionEnabled: input.xssReflectionEnabled,
+      ssrfCallbackEnabled: input.ssrfCallbackEnabled,
+      apiAuthzEnabled: input.apiAuthzEnabled,
+      databaseMetadataEnabled: input.databaseMetadataEnabled,
+      approvedScope: scope,
+      ...(input.dbConnectionTimeoutMs ? { dbConnectionTimeoutMs: input.dbConnectionTimeoutMs } : {}),
+      updatedById: user.id,
+    },
+  });
+  const modulesList = [
+    'PASSIVE_WEBSITE_SCAN',
+    ...(updated.sqlInjectionEnabled ? ['SQL_INJECTION_SAFE'] : []),
+    ...(updated.xssReflectionEnabled ? ['XSS_REFLECTION_SAFE'] : []),
+    ...(updated.ssrfCallbackEnabled ? ['SSRF_CALLBACK_SAFE'] : []),
+    ...(updated.apiAuthzEnabled ? ['API_SECURITY'] : []),
+    ...(updated.databaseMetadataEnabled ? ['DATABASE_METADATA'] : []),
+  ];
+  await prisma.deepScanRequest.update({
+    where: { id: found.id },
+    data: {
+      requestedModules: modulesList,
+      ...(input.companyName ? { companyName: input.companyName } : {}),
+      ...(input.contactName ? { contactName: input.contactName } : {}),
+      ...(input.contactEmail ? { contactEmail: input.contactEmail } : {}),
+      ...(input.documentReference !== undefined ? { documentReference: input.documentReference || null } : {}),
+      ...(found.status === 'APPROVED' ? { approvedModules: modulesList, approvedScope: scope } : {}),
+    },
+  });
+  await audit(req, {
+    action: 'deepscan.admin_config_updated',
+    entityType: 'WebsiteSecurityConfig',
+    entityId: updated.id,
+    organizationId: found.organizationId,
+    metadata: { requestId: found.id, modulesList, approvedScope: scope },
+  });
+  res.json({ config: serializeMaskedWebsiteConfig(updated) });
+});
+
+const optionalApiPath = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => v === '' || (v.startsWith('/') && !v.startsWith('//')), 'Path must start with /')
+  .optional()
+  .transform((v) => v ?? '');
+
+const adminApiCredsSchema = z.object({
+  authType: z.enum(['BEARER', 'BASIC', 'SESSION_LOGIN']).default('BEARER'),
+  unauthenticatedPath: optionalApiPath,
+  ownerResourcePath: optionalApiPath,
+  crossTenantResourcePath: optionalApiPath,
+  endpoints: z.array(z.string().trim().min(1).max(500)).max(50).default([]),
+  accountAEmail: z.string().trim().max(254).optional(),
+  accountAPassword: z.string().max(500).optional(),
+  accountBEmail: z.string().trim().max(254).optional(),
+  accountBPassword: z.string().max(500).optional(),
+  ownerBearerToken: z.string().min(10).max(4096).optional(),
+  otherTenantBearerToken: z.string().min(10).max(4096).optional(),
+});
+
+deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const user = platformUser(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const input = parse(adminApiCredsSchema, req.body);
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  const existingCfg = await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
+  const prev = existingCfg.apiAuthzConfigured && existingCfg.apiAuthzConfigEnc
+    ? decryptApiAuthzConfig(found.id, existingCfg.apiAuthzConfigEnc)
+    : null;
+  const ownerBearerToken = input.ownerBearerToken || prev?.ownerBearerToken;
+  const otherTenantBearerToken = input.otherTenantBearerToken || prev?.otherTenantBearerToken;
+  if (!ownerBearerToken || !otherTenantBearerToken) {
+    throw unprocessable('BEARER_TOKENS_REQUIRED', 'Account A and Account B bearer tokens are required');
+  }
+  const apiAuthzConfigEnc = encryptApiAuthzConfig(found.id, {
+    ...input,
+    ownerBearerToken,
+    otherTenantBearerToken,
+    accountAPassword: input.accountAPassword || prev?.accountAPassword,
+    accountBPassword: input.accountBPassword || prev?.accountBPassword,
+  });
+  const updated = await prisma.websiteSecurityConfig.update({
+    where: { requestId: found.id },
+    data: { apiAuthzConfigEnc, apiAuthzConfigured: true, updatedById: user.id },
+  });
+  await audit(req, {
+    action: 'deepscan.admin_api_credentials_saved',
+    entityType: 'WebsiteSecurityConfig',
+    entityId: updated.id,
+    organizationId: found.organizationId,
+    metadata: { requestId: found.id, authType: input.authType, encryptedAtRest: true, secretsLogged: false },
+  });
+  res.json({ config: serializeMaskedWebsiteConfig(updated) });
+});
+
+deepScanRequestsRouter.delete('/admin/:id/api-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const user = platformUser(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
+  const updated = await prisma.websiteSecurityConfig.update({
+    where: { requestId: found.id },
+    data: { apiAuthzConfigEnc: null, apiAuthzConfigured: false, updatedById: user.id },
+  });
+  await audit(req, {
+    action: 'deepscan.admin_api_credentials_deleted',
+    entityType: 'WebsiteSecurityConfig',
+    entityId: updated.id,
+    organizationId: found.organizationId,
+    metadata: { requestId: found.id },
+  });
+  res.json({ config: serializeMaskedWebsiteConfig(updated) });
+});
+
+const adminDbConfigSchema = z.object({
+  connectionString: z.string().min(20).max(4096).startsWith('postgres'),
+  timeoutMs: z.number().int().min(1000).max(15000).default(5000),
+});
+
+deepScanRequestsRouter.put('/admin/:id/database-config', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const user = platformUser(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const input = parse(adminDbConfigSchema, req.body);
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(input.connectionString);
+  } catch {
+    throw unprocessable('INVALID_DATABASE_URL', 'Database connection string is not a valid PostgreSQL URL');
+  }
+  if (parsedUrl.protocol !== 'postgresql:' && parsedUrl.protocol !== 'postgres:') {
+    throw unprocessable('INVALID_DATABASE_URL', 'Only PostgreSQL connection strings are accepted');
+  }
+  const databaseHostPort = parsedUrl.hostname.toLowerCase() + ':' + (parsedUrl.port || '5432');
+  if (!config().DB_METADATA_ALLOWED_HOSTS.includes(databaseHostPort)) {
+    throw unprocessable('DATABASE_HOST_NOT_ALLOWED', 'Database host and port are not in DB_METADATA_ALLOWED_HOSTS');
+  }
+  if (!['require', 'verify-ca', 'verify-full'].includes(parsedUrl.searchParams.get('sslmode') ?? '')) {
+    throw unprocessable('DATABASE_TLS_REQUIRED', 'Connection string must include sslmode=require or stronger');
+  }
+  await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
+  const dbMetadataConfigEnc = encryptDbMetadataConfig(found.id, {
+    connectionString: input.connectionString,
+    approvedHostPort: databaseHostPort,
+    timeoutMs: input.timeoutMs,
+  });
+  const updated = await prisma.websiteSecurityConfig.update({
+    where: { requestId: found.id },
+    data: { dbMetadataConfigEnc, dbMetadataConfigured: true, dbConnectionTimeoutMs: input.timeoutMs, updatedById: user.id },
+  });
+  await audit(req, {
+    action: 'deepscan.admin_db_config_saved',
+    entityType: 'WebsiteSecurityConfig',
+    entityId: updated.id,
+    organizationId: found.organizationId,
+    metadata: { requestId: found.id, host: databaseHostPort, encryptedAtRest: true, tlsRequired: true },
+  });
+  res.json({ config: serializeMaskedWebsiteConfig(updated) });
+});
+
+deepScanRequestsRouter.delete('/admin/:id/database-config', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const user = platformUser(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
+  const updated = await prisma.websiteSecurityConfig.update({
+    where: { requestId: found.id },
+    data: { dbMetadataConfigEnc: null, dbMetadataConfigured: false, updatedById: user.id },
+  });
+  await audit(req, {
+    action: 'deepscan.admin_db_config_deleted',
+    entityType: 'WebsiteSecurityConfig',
+    entityId: updated.id,
+    organizationId: found.organizationId,
+    metadata: { requestId: found.id },
+  });
+  res.json({ config: serializeMaskedWebsiteConfig(updated) });
+});
+
+deepScanRequestsRouter.post('/admin/:id/start-orchestration', publicScanLimiter, requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  if (found.status !== 'APPROVED' || !found.expiresAt || found.expiresAt <= new Date()) {
+    throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'Approve the website before starting the orchestrated security workflow');
+  }
+  const runId = randomUUID();
+  const queued = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status") VALUES ($1::uuid,$2::uuid,$3::uuid,\'QUEUED\') ON CONFLICT DO NOTHING RETURNING "id"',
+    runId, found.id, found.organizationId,
+  );
+  if (!queued[0]) throw unprocessable('DEEP_SCAN_ALREADY_RUNNING', 'A scan is already queued or running for this website');
+  await audit(req, {
+    action: 'deepscan.orchestration_queued',
+    entityType: 'DeepScanRun',
+    entityId: runId,
+    organizationId: found.organizationId,
+    metadata: { requestId: found.id, websiteHost: found.websiteHost },
+  });
+  res.status(202).json({ run: { id: runId, status: 'QUEUED' } });
+});
+
+deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requirePlatformAdmin, async (req, res) => {
+  const runId = assertUuid(req.params.runId, 'Assessment run');
+  const rows = await prisma.$queryRawUnsafe<Array<{
+    id: string; requestId: string; organizationId: string; status: string; results: unknown; completedAt: Date | null;
+    websiteHost: string; companyName: string;
+  }>>(
+    'SELECT r."id",r."requestId",r."organizationId",r."status",r."results",r."completedAt",d."websiteHost",d."companyName" FROM "DeepScanRun" r JOIN "DeepScanRequest" d ON d."id"=r."requestId" WHERE r."id"=$1::uuid LIMIT 1',
+    runId,
+  );
+  const run = rows[0];
+  if (!run) throw notFound('Assessment run');
+  if (run.status !== 'COMPLETED' || !run.results || typeof run.results !== 'object') {
+    throw unprocessable('REPORT_NOT_READY', 'A completed assessment with stored results is required');
+  }
+  const result = run.results as Record<string, unknown>;
+  const findings = Array.isArray(result.findings)
+    ? result.findings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object').slice(0, 100)
+    : [];
+  const callbackIds = Array.isArray(result.callbackIds) ? result.callbackIds.filter((id): id is string => typeof id === 'string') : [];
+  const callbackRecords = callbackIds.length ? await prisma.ssrfCallbackToken.findMany({
+    where: { id: { in: callbackIds }, organizationId: run.organizationId },
+    select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true },
+  }) : [];
+  const callbackHits = callbackRecords.reduce((sum, callback) => sum + callback.hitCount, 0);
+  if (callbackHits > 0 && !findings.some((finding) => finding.code === 'SSRF_CALLBACK_CONFIRMED')) findings.push({
+    code: 'SSRF_CALLBACK_CONFIRMED',
+    title: 'Server-side request reached the controlled callback receiver',
+    severity: 'HIGH',
+    confidence: 'HIGH',
+    description: 'The operator-controlled external callback endpoint received a request associated with this assessment token. This confirms an outbound request from the target environment, but does not prove access to an internal service or private data.',
+    recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
+    evidence: {
+      callbackHits,
+      firstSeenAt: callbackRecords.find((callback) => callback.firstSeenAt)?.firstSeenAt?.toISOString() ?? null,
+      lastSeenAt: callbackRecords.find((callback) => callback.lastSeenAt)?.lastSeenAt?.toISOString() ?? null,
+    },
+  });
+  const moduleStatuses = Array.isArray(result.moduleStatuses)
+    ? (result.moduleStatuses as Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>)
+    : undefined;
+  const report = renderAssessmentPdf({
+    title: `Security Assessment - ${run.companyName}`,
+    generatedAt: run.completedAt ?? new Date(),
+    requestId: run.requestId,
+    runId: run.id,
+    host: run.websiteHost,
+    status: run.status,
+    summary: String(result.summary ?? 'Assessment completed; see finding list.'),
+    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
+    moduleStatuses,
+    findings,
+  });
+  res.setHeader('content-type', 'application/pdf');
+  res.setHeader('content-disposition', `attachment; filename="paymentproof-assessment-${run.id}.pdf"`);
+  res.setHeader('content-length', String(report.bytes.length));
+  res.setHeader('x-report-sha256', report.sha256);
+  res.setHeader('cache-control', 'private, no-store');
+  res.status(200).send(report.bytes);
 });
 
 deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
   const user = platformUser(req);
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
   const input = parse(approvalSchema, req.body);
   const current = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
-    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid LIMIT 1', req.params.id,
+    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid LIMIT 1', requestId,
   );
   const request = current[0];
   if (!request) throw notFound('Deep scan request');
@@ -533,11 +1169,12 @@ deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatform
 
 deepScanRequestsRouter.post('/admin/:id/reject', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
   const user = platformUser(req);
-  const input = z.object({ reviewNotes: z.string().trim().min(5).max(4000) }).parse(req.body);
+  const requestId = assertUuid(req.params.id, 'Pending deep scan request');
+  const input = parse(z.object({ reviewNotes: z.string().trim().min(5).max(4000) }), req.body);
   const now = new Date();
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'UPDATE "DeepScanRequest" SET "status"=\'REJECTED\',"reviewNotes"=$1,"approvedById"=$2::uuid,"rejectedAt"=$3,"updatedAt"=$3 WHERE "id"=$4::uuid AND "status"=\'PENDING_REVIEW\' RETURNING *',
-    input.reviewNotes, user.id, now, req.params.id,
+    input.reviewNotes, user.id, now, requestId,
   );
   if (!rows[0]) throw notFound('Pending deep scan request');
   await audit(req, { action: 'deepscan.rejected', entityType: 'DeepScanRequest', entityId: rows[0].id, organizationId: rows[0].organizationId, metadata: { reviewNotes: input.reviewNotes } });

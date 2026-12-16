@@ -11,7 +11,8 @@ type ReflectionFinding = {
   evidence: Record<string, string | number | boolean>;
 };
 
-const SENSITIVE_PARAM = /^(token|access_token|refresh_token|auth|authorization|password|passwd|secret|api[_-]?key|key|signature|sig|session|sessionid|csrf|nonce|code)$/i;\nconst SIDE_EFFECT_PARAM = /^(action|approve|cancel|checkout|confirm|delete|execute|logout|order|payment|purchase|remove|reset|revoke|send|submit|transfer|unsubscribe)$/i;
+const SENSITIVE_PARAM = /^(token|access_token|refresh_token|auth|authorization|password|passwd|secret|api[_-]?key|key|signature|sig|session|sessionid|csrf|nonce|code)$/i;
+const SIDE_EFFECT_PARAM = /^(action|approve|cancel|checkout|confirm|delete|execute|logout|order|payment|purchase|remove|reset|revoke|send|submit|transfer|unsubscribe)$/i;
 const MAX_CANDIDATES = 4;
 const MAX_PARAMETERS = 5;
 const MAX_BODY_BYTES = 256 * 1024;

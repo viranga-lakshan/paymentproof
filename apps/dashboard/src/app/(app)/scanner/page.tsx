@@ -20,6 +20,9 @@ export default function WebsiteScannerPage() {
   const qc = useQueryClient();
 
   const [selectedRequestId, setSelectedRequestId] = React.useState('');
+  const [submitUrl, setSubmitUrl] = React.useState('');
+  const [submitEmail, setSubmitEmail] = React.useState('');
+  const [submitSuccess, setSubmitSuccess] = React.useState<string | null>(null);
   const [maxPages, setMaxPages] = React.useState(12);
   const [maxDepth, setMaxDepth] = React.useState(2);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
@@ -54,6 +57,22 @@ export default function WebsiteScannerPage() {
     refetchInterval: (query) => (query.state.data?.scan.status === 'RUNNING' ? 3000 : false),
   });
 
+  const submitWebsite = useMutation({
+    mutationFn: () =>
+      api<{ request: { id: string; websiteHost: string }; passiveScan: { id: string } }>('/deep-scan-requests/submit', {
+        method: 'POST',
+        body: { websiteUrl: submitUrl, email: submitEmail },
+      }),
+    onSuccess: async ({ request, passiveScan }) => {
+      setSubmitUrl('');
+      setSubmitEmail('');
+      setSubmitSuccess(`Submitted ${request.websiteHost} for admin review. Read-only passive scan started.`);
+      setSelectedId(passiveScan.id);
+      await qc.invalidateQueries({ queryKey: ['public-scans', org.id] });
+      await qc.invalidateQueries({ queryKey: ['deep-scan-requests', org.id] });
+    },
+  });
+
   const runScan = useMutation({
     mutationFn: () =>
       api<{ scan: PublicScanItem }>('/public-scans', {
@@ -78,6 +97,36 @@ export default function WebsiteScannerPage() {
         title="Company Website Security Scanner"
         description="Run read-only public security checks only against websites added by the PaymentProof team and approved after manual authorization-document review."
       />
+
+      {can('publicscan.create') && (
+        <Card className="mb-4">
+          <CardHeader>
+            <div>
+              <CardTitle>Submit website for security review</CardTitle>
+              <CardDescription>Enter only your website URL and email address. A read-only passive scan runs immediately while an administrator reviews and configures deeper checks.</CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <form className="grid gap-3 md:grid-cols-12 md:items-end" onSubmit={(e) => { e.preventDefault(); setSubmitSuccess(null); submitWebsite.mutate(); }}>
+              <div className="md:col-span-12">
+                <FormError error={submitWebsite.error} />
+                {submitSuccess && <p className="text-sm text-ok">{submitSuccess}</p>}
+              </div>
+              <Field id="client-website-url" label="Website URL" className="md:col-span-6">
+                <Input type="url" placeholder="https://example.com" value={submitUrl} onChange={(e) => setSubmitUrl(e.target.value)} required />
+              </Field>
+              <Field id="client-email" label="Email address" className="md:col-span-4">
+                <Input type="email" placeholder="owner@example.com" value={submitEmail} onChange={(e) => setSubmitEmail(e.target.value)} required />
+              </Field>
+              <div className="md:col-span-2">
+                <Button type="submit" className="w-full" loading={submitWebsite.isPending} disabled={!submitUrl.trim() || !submitEmail.trim()}>
+                  Submit website
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      )}
 
       {can('publicscan.create') && (
         <Card className="mb-4">

@@ -11,6 +11,7 @@ export interface SafeFetchOptions {
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
+  followRedirects?: boolean;
   /** Observe (rather than reject) invalid certificates. Used by TLS inspection only. */
   allowInvalidCertificates?: boolean;
 }
@@ -162,13 +163,14 @@ export async function safeFetch(input: string, policy: NetworkPolicy, options: S
     timeoutMs: options.timeoutMs ?? 10_000,
     maxBytes: options.maxBytes ?? 2 * 1024 * 1024,
     maxRedirects: options.maxRedirects ?? 5,
+    followRedirects: options.followRedirects ?? true,
   } as const;
   const redirects: RedirectHop[] = [];
   let current = validateUrl(input, policy).url;
   for (;;) {
     const res = await single(current, policy, opts);
     const location = res.headers.location;
-    if (res.status >= 300 && res.status < 400 && location) {
+    if (opts.followRedirects && res.status >= 300 && res.status < 400 && location) {
       if (redirects.length >= opts.maxRedirects) {
         throw new NetworkPolicyError('Too many redirects', 'TOO_MANY_REDIRECTS');
       }

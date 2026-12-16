@@ -2,7 +2,7 @@ import { prisma } from '@paymentproof/database';
 import { Router } from 'express';
 import { audit } from '../../lib/audit';
 import { tenant } from '../../lib/context';
-import { notFound } from '../../lib/errors';
+import { AppError, notFound, unprocessable } from '../../lib/errors';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
 import { parse } from '../../lib/validate';
 import { z } from 'zod';
@@ -14,14 +14,14 @@ export const paymentLabRouter = Router();
 paymentLabRouter.use(requireAuth(), requireOrg);
 
 async function getOrCreateLab(organizationId: string, userId: string) {
-  const domain = \`paymentproof-lab-\${organizationId}.localhost\`;
+  const domain = `paymentproof-lab-${organizationId}.localhost`;
   const target = await prisma.target.upsert({
     where: { organizationId_domain_environment: { organizationId, domain, environment: 'LOCAL_LAB' } },
     update: {},
     create: {
       organizationId,
       createdById: userId,
-      url: \`http://\${domain}\`,
+      url: `http://${domain}`,
       domain,
       displayDomain: domain,
       businessName: 'PaymentProof Synthetic Payment Lab',
@@ -43,7 +43,10 @@ const providerCheckoutSchema = z.object({
   currency: z.string().trim().regex(/^[A-Za-z]{3}$/).transform((v) => v.toUpperCase()),
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 paymentLabRouter.get('/orders/:orderId', requirePermission('labmerchant.view'), async (req, res) => {
+  if (!UUID_RE.test(req.params.orderId)) throw notFound('Sandbox payment order');
   const { org, user } = tenant(req);
   const { merchant } = await getOrCreateLab(org.id, user.id);
   const order = await prisma.labOrder.findFirst({
@@ -63,8 +66,9 @@ paymentLabRouter.post('/providers/stripe/checkout', requirePermission('labmercha
   try {
     checkout = await createStripeSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
   } catch (error) {
-    await prisma.labOrder.updateMany({ where: { id: order.id, status: 'PENDING' }, data: { status: 'FAILED' } });
-    throw error;
+    await prisma.labOrder.updateMany({ where: { id: order.id, status: 'FAILED' === order.status ? 'FAILED' : 'PENDING' }, data: { status: 'FAILED' } });
+    if (error instanceof AppError) throw error;
+    throw unprocessable('PROVIDER_CHECKOUT_UNAVAILABLE', error instanceof Error ? error.message : 'Stripe sandbox checkout creation failed');
   }
   await audit(req, { action: 'payment_lab.stripe_sandbox_checkout_created', entityType: 'LabOrder', entityId: order.id, metadata: { provider: 'STRIPE_SANDBOX', amountCents: order.amountCents, currency: order.currency } });
   res.status(201).json({ order: { id: order.id, status: order.status, amountCents: order.amountCents, currency: order.currency }, checkout });
@@ -80,7 +84,8 @@ paymentLabRouter.post('/providers/payhere/checkout', requirePermission('labmerch
     checkout = createPayHereSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
   } catch (error) {
     await prisma.labOrder.updateMany({ where: { id: order.id, status: 'PENDING' }, data: { status: 'FAILED' } });
-    throw error;
+    if (error instanceof AppError) throw error;
+    throw unprocessable('PROVIDER_CHECKOUT_UNAVAILABLE', error instanceof Error ? error.message : 'PayHere sandbox checkout creation failed');
   }
   await audit(req, { action: 'payment_lab.payhere_sandbox_checkout_created', entityType: 'LabOrder', entityId: order.id, metadata: { provider: 'PAYHERE_SANDBOX', amountCents: order.amountCents, currency: order.currency } });
   res.status(201).json({ order: { id: order.id, status: order.status, amountCents: order.amountCents, currency: order.currency }, checkout });

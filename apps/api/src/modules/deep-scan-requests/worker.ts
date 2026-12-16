@@ -1,11 +1,35 @@
 import { prisma } from '@paymentproof/database';
+import { SecretBox } from '@paymentproof/security-utils';
 import { randomUUID } from 'node:crypto';
 import { audit } from '../../lib/audit';
 import { config } from '../../config/env';
 import { logger } from '../../lib/logger';
+import { runPublicScan } from '../public-scan/engine';
+import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
+import { runDatabaseMetadataReview } from './database-metadata';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
+import { decryptApiAuthzConfig, decryptDbMetadataConfig } from './website-config';
+
+type ModuleExecutionStatus = {
+  module: string;
+  label: string;
+  status: 'CONFIGURATION_MISSING' | 'READY' | 'RUNNING' | 'COMPLETED' | 'NOT_VERIFIED' | 'ERROR' | 'NOT_TESTED' | 'FAILED';
+  summary: string;
+  findingCount: number;
+};
+
+function classifyFinding(finding: Record<string, unknown>): Record<string, unknown> {
+  const severity = String(finding.severity ?? 'INFORMATIONAL').toUpperCase();
+  const confidence = String(finding.confidence ?? 'MEDIUM').toUpperCase();
+  const classification = severity === 'INFORMATIONAL'
+    ? 'INFORMATIONAL'
+    : confidence === 'HIGH'
+      ? 'CONFIRMED'
+      : 'POTENTIAL';
+  return { ...finding, classification };
+}
 
 type ClaimedJob = { id: string; requestId: string; organizationId: string; leaseToken: string; retestOfRunId: string | null };
 type ApprovedRequest = {
@@ -86,27 +110,252 @@ export function startDeepScanWorker(): () => Promise<void> {
           request.status !== 'APPROVED' ||
           !request.expiresAt ||
           request.expiresAt <= new Date() ||
-          !request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE'].includes(module))
+          !request.approvedModules?.some((module) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(module))
         ) {
-          throw new Error('The authorization approval is missing, expired, revoked, or does not include a supported active verification module');
+          throw new Error('The authorization approval is missing, expired, revoked, or does not include a supported verification module');
         }
 
-        const approvedScope = request.approvedScope ?? [request.websiteHost];
-        const moduleResults: Array<Awaited<ReturnType<typeof runSafeSqlInjectionAssessment>> | Awaited<ReturnType<typeof runSafeReflectedXssAssessment>> | Awaited<ReturnType<typeof runSafeSsrfCallbackAssessment>>> = [];
-        if (request.approvedModules.includes('SQL_INJECTION_SAFE')) {
-          moduleResults.push(await runSafeSqlInjectionAssessment(request.websiteUrl, approvedScope));
+        const securityConfig = await prisma.websiteSecurityConfig.findUnique({ where: { requestId: job.requestId } });
+        const approvedScope = (securityConfig?.approvedScope as string[] | undefined) ?? request.approvedScope ?? [request.websiteHost];
+        const approvedModules = new Set(request.approvedModules ?? []);
+        const moduleStatuses: ModuleExecutionStatus[] = [];
+        const summaries: string[] = [];
+        const scopeNotes: string[] = [];
+        const tested: Array<Record<string, string | number>> = [];
+        const callbackIds: string[] = [];
+        const rawFindings: Array<Record<string, unknown>> = [];
+        const discoveredApiSet = new Set<string>();
+        let testedParameters = 0;
+        let requestsSent = 0;
+
+        // 1. Passive Website Scan
+        if (approvedModules.has('PASSIVE_WEBSITE_SCAN')) {
+          try {
+            const passive = await runPublicScan(request.websiteUrl, { maxPages: 12, maxDepth: 2, allowedHostPatterns: approvedScope });
+            for (const mod of passive.modules) {
+              const data = mod.data as { apiDiscovery?: Array<{ endpoint?: unknown }>; discoveredApiRoutes?: unknown[] } | undefined;
+              if (Array.isArray(data?.apiDiscovery)) {
+                for (const ep of data.apiDiscovery) {
+                  if (typeof ep?.endpoint === 'string' && ep.endpoint.startsWith('/')) discoveredApiSet.add(ep.endpoint.split('?')[0]!);
+                }
+              }
+              if (Array.isArray(data?.discoveredApiRoutes)) {
+                for (const r of data.discoveredApiRoutes) {
+                  if (typeof r === 'string' && r.startsWith('/')) discoveredApiSet.add(r.split('?')[0]!);
+                }
+              }
+            }
+            const passiveFindings = passive.modules.flatMap((m) => m.findings.map((f) => ({
+              code: f.code,
+              title: f.title,
+              severity: f.severity,
+              confidence: f.confidence.toUpperCase() === 'HIGH' ? 'HIGH' : f.confidence.toUpperCase() === 'LOW' ? 'LOW' : 'MEDIUM',
+              description: f.description,
+              recommendation: f.recommendation,
+              evidence: { module: m.module, ...(f.evidence ?? {}) },
+            })));
+            rawFindings.push(...passiveFindings);
+            summaries.push(`Passive scan score ${passive.overallRiskScore}/100 (${passiveFindings.length} observation(s))`);
+            scopeNotes.push('Passive read-only HTTP/TLS/header/source observation completed within approved scope.');
+            moduleStatuses.push({
+              module: 'PASSIVE_WEBSITE_SCAN',
+              label: 'Passive Website Scan',
+              status: 'COMPLETED',
+              summary: `Overall posture ${passive.overallRiskScore}/100 with ${passiveFindings.length} observation(s).`,
+              findingCount: passiveFindings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Passive scan failed';
+            moduleStatuses.push({ module: 'PASSIVE_WEBSITE_SCAN', label: 'Passive Website Scan', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'PASSIVE_WEBSITE_SCAN', label: 'Passive Website Scan', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
-        if (request.approvedModules.includes('XSS_REFLECTION_SAFE')) {
-          moduleResults.push(await runSafeReflectedXssAssessment(request.websiteUrl, approvedScope));
+
+        // 2. SQL Injection Testing
+        if (approvedModules.has('SQL_INJECTION_SAFE')) {
+          try {
+            const sqli = await runSafeSqlInjectionAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...sqli.findings);
+            summaries.push(sqli.summary);
+            scopeNotes.push(sqli.scopeNote);
+            testedParameters += sqli.testedParameters;
+            requestsSent += sqli.requestsSent;
+            tested.push(...sqli.tested);
+            moduleStatuses.push({ module: 'SQL_INJECTION_SAFE', label: 'SQL Injection Testing', status: 'COMPLETED', summary: sqli.summary, findingCount: sqli.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'SQL injection checks failed';
+            moduleStatuses.push({ module: 'SQL_INJECTION_SAFE', label: 'SQL Injection Testing', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'SQL_INJECTION_SAFE', label: 'SQL Injection Testing', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
-        if (request.approvedModules.includes('SSRF_CALLBACK_SAFE')) {
+
+        // 3. Reflected XSS Testing
+        if (approvedModules.has('XSS_REFLECTION_SAFE')) {
+          try {
+            const xss = await runSafeReflectedXssAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...xss.findings);
+            summaries.push(xss.summary);
+            scopeNotes.push(xss.scopeNote);
+            testedParameters += xss.testedParameters;
+            requestsSent += xss.requestsSent;
+            tested.push(...xss.tested);
+            moduleStatuses.push({ module: 'XSS_REFLECTION_SAFE', label: 'Reflected XSS Testing', status: 'COMPLETED', summary: xss.summary, findingCount: xss.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Reflected XSS checks failed';
+            moduleStatuses.push({ module: 'XSS_REFLECTION_SAFE', label: 'Reflected XSS Testing', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'XSS_REFLECTION_SAFE', label: 'Reflected XSS Testing', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4. SSRF Callback Verification
+        if (approvedModules.has('SSRF_CALLBACK_SAFE')) {
           const callbackBaseUrl = config().SSRF_CALLBACK_BASE_URL;
-          if (!callbackBaseUrl) throw new Error('SSRF_CALLBACK_BASE_URL is not configured; the approved SSRF callback module cannot run');
-          moduleResults.push(await runSafeSsrfCallbackAssessment(
-            request.websiteUrl, approvedScope, callbackBaseUrl, job.organizationId, job.requestId,
-          ));
+          if (!callbackBaseUrl) {
+            moduleStatuses.push({
+              module: 'SSRF_CALLBACK_SAFE',
+              label: 'SSRF Callback Verification',
+              status: 'CONFIGURATION_MISSING',
+              summary: 'SSRF_CALLBACK_BASE_URL is not configured in environment variables.',
+              findingCount: 0,
+            });
+          } else {
+            try {
+              const ssrf = await runSafeSsrfCallbackAssessment(request.websiteUrl, approvedScope, callbackBaseUrl, job.organizationId, job.requestId);
+              rawFindings.push(...ssrf.findings);
+              summaries.push(ssrf.summary);
+              scopeNotes.push(ssrf.scopeNote);
+              testedParameters += ssrf.testedParameters;
+              requestsSent += ssrf.requestsSent;
+              tested.push(...ssrf.tested);
+              if (ssrf.callbackId) callbackIds.push(ssrf.callbackId);
+              moduleStatuses.push({
+                module: 'SSRF_CALLBACK_SAFE',
+                label: 'SSRF Callback Verification',
+                status: ssrf.callbackReceived ? 'COMPLETED' : 'NOT_VERIFIED',
+                summary: ssrf.summary,
+                findingCount: ssrf.findings.length,
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message.slice(0, 240) : 'SSRF callback check failed';
+              moduleStatuses.push({ module: 'SSRF_CALLBACK_SAFE', label: 'SSRF Callback Verification', status: 'ERROR', summary: msg, findingCount: 0 });
+            }
+          }
+        } else {
+          moduleStatuses.push({ module: 'SSRF_CALLBACK_SAFE', label: 'SSRF Callback Verification', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
-        const findings = moduleResults.flatMap((result) => result.findings);
+
+        // 5. API Authentication / IDOR Review
+        if (approvedModules.has('API_SECURITY')) {
+          if (!securityConfig?.apiAuthzConfigured || !securityConfig.apiAuthzConfigEnc) {
+            moduleStatuses.push({
+              module: 'API_SECURITY',
+              label: 'API Authentication / IDOR Review',
+              status: 'CONFIGURATION_MISSING',
+              summary: 'Admin-configured test accounts and bearer tokens are missing.',
+              findingCount: 0,
+            });
+          } else {
+            try {
+              const apiCfg = decryptApiAuthzConfig(job.requestId, securityConfig.apiAuthzConfigEnc);
+              const discovered = [...discoveredApiSet];
+              const autoAuthPath =
+                discovered.find((p) => /\/(me|user|account|profile|session|auth)\b/i.test(p)) ??
+                discovered[0] ??
+                '';
+              const autoResourcePath =
+                discovered.find((p) => /\/(order|orders|record|records|item|items|invoice|invoices|payment|payments|cart|tenant|profile|account)\b/i.test(p)) ??
+                discovered[Math.min(1, discovered.length - 1)] ??
+                '';
+              const unauthenticatedPath = apiCfg.unauthenticatedPath || autoAuthPath;
+              const ownerResourcePath = apiCfg.ownerResourcePath || autoResourcePath;
+              const crossTenantResourcePath = apiCfg.crossTenantResourcePath || autoResourcePath;
+
+              if (!apiCfg.ownerBearerToken || !apiCfg.otherTenantBearerToken) {
+                moduleStatuses.push({
+                  module: 'API_SECURITY',
+                  label: 'API Authentication / IDOR Review',
+                  status: 'CONFIGURATION_MISSING',
+                  summary: 'Two authorized test bearer tokens are required before running API checks.',
+                  findingCount: 0,
+                });
+              } else if (!unauthenticatedPath || !ownerResourcePath || !crossTenantResourcePath) {
+                moduleStatuses.push({
+                  module: 'API_SECURITY',
+                  label: 'API Authentication / IDOR Review',
+                  status: 'CONFIGURATION_MISSING',
+                  summary: 'No API endpoints were discovered automatically and no manual paths were provided. Enter API paths manually in Admin Security Configuration.',
+                  findingCount: 0,
+                });
+              } else {
+                const apiRes = await runReadOnlyApiAuthorizationChecks({
+                  baseUrl: request.websiteUrl,
+                  approvedScope,
+                  unauthenticatedPath,
+                  ownerResourcePath,
+                  crossTenantResourcePath,
+                  ownerBearerToken: apiCfg.ownerBearerToken,
+                  otherTenantBearerToken: apiCfg.otherTenantBearerToken,
+                });
+                rawFindings.push(...apiRes.findings);
+                summaries.push(apiRes.summary);
+                scopeNotes.push(apiRes.scopeNote);
+                testedParameters += apiRes.testedParameters;
+                requestsSent += apiRes.requestsSent;
+                tested.push(...apiRes.tested);
+                moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length });
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message.slice(0, 240) : 'API authorization check failed';
+              moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'FAILED', summary: msg, findingCount: 0 });
+            }
+          }
+        } else {
+          moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 6. PostgreSQL Metadata Security Review
+        if (approvedModules.has('DATABASE_METADATA')) {
+          let dbConn: { connectionString: string; timeoutMs: number } | null = null;
+          if (securityConfig?.dbMetadataConfigured && securityConfig.dbMetadataConfigEnc) {
+            const dec = decryptDbMetadataConfig(job.requestId, securityConfig.dbMetadataConfigEnc);
+            dbConn = { connectionString: dec.connectionString, timeoutMs: dec.timeoutMs };
+          } else {
+            const integration = await prisma.integration.findFirst({ where: { organizationId: job.organizationId, type: 'DATABASE_METADATA_READONLY' } });
+            if (integration) {
+              const aad = `integration:${job.organizationId}:DATABASE_METADATA_READONLY`;
+              const stored = JSON.parse(new SecretBox(config().DATA_ENCRYPTION_KEY).decrypt(integration.configEnc, aad)) as { connectionString: string };
+              dbConn = { connectionString: stored.connectionString, timeoutMs: securityConfig?.dbConnectionTimeoutMs ?? 5000 };
+            }
+          }
+          if (!dbConn) {
+            moduleStatuses.push({
+              module: 'DATABASE_METADATA',
+              label: 'PostgreSQL Metadata Security Review',
+              status: 'CONFIGURATION_MISSING',
+              summary: 'Admin-configured read-only TLS PostgreSQL connector is missing.',
+              findingCount: 0,
+            });
+          } else {
+            try {
+              const dbRes = await runDatabaseMetadataReview(dbConn.connectionString, dbConn.timeoutMs);
+              rawFindings.push(...dbRes.findings);
+              summaries.push(dbRes.summary);
+              scopeNotes.push(dbRes.scopeNote);
+              testedParameters += dbRes.tableCount;
+              moduleStatuses.push({ module: 'DATABASE_METADATA', label: 'PostgreSQL Metadata Security Review', status: 'COMPLETED', summary: dbRes.summary, findingCount: dbRes.findings.length });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message.slice(0, 240) : 'PostgreSQL metadata review failed';
+              moduleStatuses.push({ module: 'DATABASE_METADATA', label: 'PostgreSQL Metadata Security Review', status: 'FAILED', summary: msg, findingCount: 0 });
+            }
+          }
+        } else {
+          moduleStatuses.push({ module: 'DATABASE_METADATA', label: 'PostgreSQL Metadata Security Review', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        const findings = rawFindings.map(classifyFinding);
         let findingDelta: { new: string[]; persistent: string[]; resolved: string[] } | undefined;
         if (job.retestOfRunId) {
           const previousRuns = await prisma.$queryRawUnsafe<Array<{ results: unknown }>>(
@@ -116,8 +365,14 @@ export function startDeepScanWorker(): () => Promise<void> {
           const previousResults = previousRuns[0]?.results && typeof previousRuns[0].results === 'object'
             ? previousRuns[0].results as Record<string, unknown> : {};
           const previousFindings = Array.isArray(previousResults.findings) ? previousResults.findings : [];
+          const previousCallbackIds = Array.isArray(previousResults.callbackIds)
+            ? previousResults.callbackIds.filter((id): id is string => typeof id === 'string')
+            : [];
+          const previousConfirmedCallback = previousCallbackIds.length > 0
+            ? await prisma.ssrfCallbackToken.count({ where: { id: { in: previousCallbackIds }, organizationId: job.organizationId, hitCount: { gt: 0 } } })
+            : 0;
           const codes = (items: unknown[]) => items.map((item) => item && typeof item === 'object' && 'code' in item ? String((item as {code: unknown}).code) : 'UNKNOWN');
-          const oldCodes = codes(previousFindings);
+          const oldCodes = [...codes(previousFindings), ...(previousConfirmedCallback > 0 ? ['SSRF_CALLBACK_CONFIRMED'] : [])];
           const newCodes = codes(findings);
           findingDelta = {
             new: [...new Set(newCodes.filter((code) => !oldCodes.includes(code)))],
@@ -127,12 +382,14 @@ export function startDeepScanWorker(): () => Promise<void> {
         }
         const results = {
           module: 'deep_security_assessment',
-          summary: moduleResults.map((result) => result.summary).join('; '),
-          scopeNote: moduleResults.map((result) => result.scopeNote).join(' '),
-          testedParameters: moduleResults.reduce((sum, result) => sum + result.testedParameters, 0),
-          requestsSent: moduleResults.reduce((sum, result) => sum + result.requestsSent, 0),
-          tested: moduleResults.flatMap((result) => result.tested),
-          callbackIds: moduleResults.flatMap((result) => 'callbackId' in result ? [result.callbackId] : []),
+          summary: summaries.join('; ') || 'Security assessment orchestration completed.',
+          scopeNote: scopeNotes.join(' ') || 'Only approved, configured modules within scope were executed.',
+          testedParameters,
+          requestsSent,
+          tested,
+          callbackIds,
+          discoveredApiEndpoints: [...discoveredApiSet].slice(0, 30),
+          moduleStatuses,
           findings,
           ...(findingDelta ? { findingDelta } : {}),
         };

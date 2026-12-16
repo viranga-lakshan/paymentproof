@@ -28,6 +28,9 @@ const schema = z.object({
     .transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
   VERIFICATION_VALIDITY_DAYS: z.coerce.number().int().min(1).max(365).default(90),
   SSRF_CALLBACK_BASE_URL: z.preprocess((v) => v === '' ? undefined : v, z.string().url().optional()),
+  SSRF_CALLBACK_PORT: z.coerce.number().int().min(0).max(65535).default(4010),
+  SSRF_CALLBACK_TOKEN_TTL: z.coerce.number().int().min(30).max(86400).default(900),
+  SSRF_CALLBACK_SECRET: z.preprocess((v) => v === '' ? undefined : v, z.string().min(16).optional()),
   DB_METADATA_ALLOWED_HOSTS: z.string().default('').transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
   STRIPE_SECRET_KEY: z.preprocess((v) => v === '' ? undefined : v, z.string().startsWith('sk_test_').optional()),
   STRIPE_WEBHOOK_SECRET: z.preprocess((v) => v === '' ? undefined : v, z.string().startsWith('whsec_').optional()),
@@ -59,4 +62,8 @@ let cached: AppConfig | undefined;
 export function config(): AppConfig {
   cached ??= loadConfig();
   return cached;
+}
+
+export function resetConfigForTests(): void {
+  cached = undefined;
 }

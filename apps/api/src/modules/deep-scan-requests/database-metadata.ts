@@ -1,8 +1,15 @@
 import { PrismaClient } from '@paymentproof/database';
 import { config } from '../../config/env';
 
+class SafeMetadataError extends Error {}
+
 function connectionHost(connectionString: string): { host: string; port: string; protocol: string; sslmode: string | null } {
-  const url = new URL(connectionString);
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    throw new SafeMetadataError('Database connection string is not a valid PostgreSQL URL');
+  }
   return { host: url.hostname.toLowerCase(), port: url.port || '5432', protocol: url.protocol, sslmode: url.searchParams.get('sslmode') };
 }
 
@@ -11,7 +18,8 @@ function connectionHost(connectionString: string): { host: string; port: string;
  * the organization owner, encrypted at rest, use TLS and target an operator
  * allow-listed host. Every query runs in a read-only transaction.
  */
-export async function runDatabaseMetadataReview(connectionString: string) {
+export async function runDatabaseMetadataReview(connectionString: string, timeoutMs = 5000) {
+  const safeTimeoutMs = Math.min(15_000, Math.max(1_000, Math.trunc(timeoutMs)));
   const cfg = config();
   const parsed = connectionHost(connectionString);
   if (parsed.protocol !== 'postgresql:' && parsed.protocol !== 'postgres:') throw new Error('Only PostgreSQL connection strings are supported');
@@ -27,7 +35,7 @@ export async function runDatabaseMetadataReview(connectionString: string) {
     await client.$connect();
     const result = await client.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-      await tx.$executeRawUnsafe("SET LOCAL statement_timeout = '5000ms'");
+      await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '${safeTimeoutMs}ms'`);
       const identity = await tx.$queryRawUnsafe<Array<{ database: string; username: string; server_version: string }>>(
         'SELECT current_database() AS database, current_user AS username, current_setting(\'server_version\') AS server_version',
       );
@@ -47,9 +55,9 @@ export async function runDatabaseMetadataReview(connectionString: string) {
     }, { timeout: 15000 });
     const findings: Array<{ code: string; severity: 'HIGH' | 'MEDIUM' | 'LOW'; title: string; description: string; recommendation: string; confidence: 'HIGH' | 'MEDIUM' | 'LOW'; evidence: Record<string, string | number | boolean> }> = [];
     const currentRole = result.roles.find((role) => role.rolname === result.identity?.username);
-    if (!currentRole) throw new Error('Could not verify the configured database role');
+    if (!currentRole) throw new SafeMetadataError('Could not verify the configured database role');
     if (currentRole.rolsuper || currentRole.rolcreatedb || currentRole.rolcreaterole || currentRole.rolreplication || currentRole.rolbypassrls) {
-      throw new Error('Database connector role has elevated privileges; use a dedicated least-privilege read-only role');
+      throw new SafeMetadataError('Database connector role has elevated privileges; use a dedicated least-privilege read-only role');
     }
     for (const role of result.roles) {
       if (role.rolsuper) findings.push({ code: 'DB_LOGIN_SUPERUSER', severity: 'HIGH', title: 'Login role has superuser privileges', description: `Login role "${role.rolname}" has PostgreSQL superuser privileges.`, recommendation: 'Use a dedicated least-privilege application role; reserve superuser for controlled administration.', confidence: 'HIGH', evidence: { role: role.rolname, superuser: role.rolsuper } });
@@ -74,7 +82,8 @@ export async function runDatabaseMetadataReview(connectionString: string) {
       settings: result.settings,
       findings,
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof SafeMetadataError) throw error;
     throw new Error('Database metadata review could not connect or complete its read-only catalog queries. Verify the allowlisted host:port, TLS settings and dedicated read-only role.');
   } finally {
     await client.$disconnect();

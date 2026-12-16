@@ -4,7 +4,12 @@ import { config } from '../../config/env';
 function md5(value: string): string {
   return createHash('md5').update(value).digest('hex').toUpperCase();
 }
-function equalHex(a: string, b: string): boolean {
+const HEX_RE = /^[0-9a-f]+$/i;
+
+export function equalHex(a: string, b: string): boolean {
+  if (a.length === 0 || a.length !== b.length || a.length % 2 !== 0 || !HEX_RE.test(a) || !HEX_RE.test(b)) {
+    return false;
+  }
   const left = Buffer.from(a.toLowerCase(), 'hex');
   const right = Buffer.from(b.toLowerCase(), 'hex');
   return left.length === right.length && timingSafeEqual(left, right);

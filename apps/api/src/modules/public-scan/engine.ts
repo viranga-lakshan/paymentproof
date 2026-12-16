@@ -1,5 +1,5 @@
-import { NetworkPolicyError, redactHeaders, safeFetch, type SafeResponse } from '@paymentproof/security-utils';
-import { publicScanPolicy } from '../../lib/network';
+import { NetworkPolicyError, redactHeaders, safeFetch, type NetworkPolicy, type SafeResponse } from '@paymentproof/security-utils';
+import { isLabHostAllowed, publicScanPolicy } from '../../lib/network';
 import { availabilityModule, cookiesModule, dnsModule, headersModule, scoreOf, scriptsModule, tlsModule, type ScanModule } from '../../lib/scan-modules';
 import { websiteCrawlModule } from '../../lib/website-crawler';
 import { surfaceAnalysisModule } from './surface-analysis';
@@ -37,7 +37,7 @@ const MAX_HTML_BYTES = 2 * 1024 * 1024;
 
 export async function runPublicScan(
   targetUrl: string,
-  opts: { maxPages?: number; maxDepth?: number } = {},
+  opts: { maxPages?: number; maxDepth?: number; allowedHostPatterns?: readonly string[] } = {},
 ): Promise<PublicScanReport> {
   let requestedHost: string;
   try {
@@ -45,7 +45,9 @@ export async function runPublicScan(
   } catch {
     throw new PublicScanError('URL could not be parsed', 'INVALID_URL');
   }
-  const policy = publicScanPolicy(requestedHost);
+  const policy: NetworkPolicy = opts.allowedHostPatterns?.length
+    ? { allowedHostPatterns: opts.allowedHostPatterns, allowPrivateNetworks: isLabHostAllowed(requestedHost) }
+    : publicScanPolicy(requestedHost);
   let res: SafeResponse;
   try {
     res = await safeFetch(targetUrl, policy, { timeoutMs: 12_000, maxBytes: MAX_HTML_BYTES, maxRedirects: 5, headers: { accept: 'text/html,*/*' } });
@@ -57,8 +59,10 @@ export async function runPublicScan(
   const html = res.headers['content-type']?.toString().includes('html') ? res.body.toString('utf8') : '';
   const redacted = redactHeaders(res.headers as Record<string, string | string[] | undefined>);
 
-  // Reuse the already-fetched homepage response and scope crawl strictly to the final host.
-  const crawlPolicy = publicScanPolicy(finalUrl.hostname);
+  // Reuse the already-fetched homepage response and scope crawl strictly to the final host (within approved scope when provided).
+  const crawlPolicy: NetworkPolicy = opts.allowedHostPatterns?.length
+    ? { allowedHostPatterns: [finalUrl.hostname], allowPrivateNetworks: isLabHostAllowed(finalUrl.hostname) }
+    : publicScanPolicy(finalUrl.hostname);
   const crawlModule = await websiteCrawlModule(res.url, {
     policy: crawlPolicy,
     maxPages: opts.maxPages ?? 12,

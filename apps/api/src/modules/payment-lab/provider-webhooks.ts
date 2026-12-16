@@ -6,6 +6,8 @@ import { verifyPayHereNotification, verifyStripeWebhook } from './provider-adapt
 
 export const paymentProviderWebhookRouter = Router();
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function settleVerifiedProviderPayment(input: {
   orderId: string;
   eventId: string;
@@ -13,6 +15,7 @@ async function settleVerifiedProviderPayment(input: {
   amountCents: number;
   currency: string;
 }) {
+  if (!UUID_RE.test(input.orderId)) return { accepted: false, reason: 'ORDER_NOT_FOUND' };
   const order = await prisma.labOrder.findUnique({ where: { id: input.orderId }, include: { merchant: true } });
   if (!order) return { accepted: false, reason: 'ORDER_NOT_FOUND' };
   const payload = {

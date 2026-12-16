@@ -80,7 +80,17 @@ export async function attemptMarkPaid(merchant: LabMerchant, order: LabOrder, si
     // replay, a mismatched amount, another order's transaction id — is
     // treated as proof of payment. This single, deliberately permissive
     // branch is what PP-001/002/003/004/005/006 each independently exploit.
-    await prisma.labOrder.update({ where: { id: order.id }, data: { status: 'PAID', providerTxnId: signal.transactionId } });
+    // The DB unique index on (merchantId, providerTxnId) protects SECURE mode;
+    // in vulnerable demo mode we still mark the order PAID even if the txnId
+    // was already claimed by another order (simulating missing app-level binding).
+    const existingClaim = await prisma.labOrder.findFirst({
+      where: { merchantId: merchant.id, providerTxnId: signal.transactionId, id: { not: order.id } },
+      select: { id: true },
+    });
+    await prisma.labOrder.update({
+      where: { id: order.id },
+      data: { status: 'PAID', ...(existingClaim ? {} : { providerTxnId: signal.transactionId }) },
+    });
     await recordEvent(merchant.id, order.id, signal, true);
     return { paid: true };
   }

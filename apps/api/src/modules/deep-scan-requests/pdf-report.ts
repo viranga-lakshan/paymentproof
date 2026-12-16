@@ -14,8 +14,13 @@ export function renderAssessmentPdf(input: {
   status: string;
   summary: string;
   scopeNote: string;
+  moduleStatuses?: Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>;
   findings: Array<Record<string, unknown>>;
 }): { bytes: Buffer; sha256: string } {
+  const confirmed = input.findings.filter((f) => String(f.classification ?? '').toUpperCase() === 'CONFIRMED' || (String(f.confidence ?? '').toUpperCase() === 'HIGH' && String(f.severity ?? '').toUpperCase() !== 'INFORMATIONAL'));
+  const potential = input.findings.filter((f) => !confirmed.includes(f) && String(f.severity ?? '').toUpperCase() !== 'INFORMATIONAL');
+  const informational = input.findings.filter((f) => !confirmed.includes(f) && !potential.includes(f));
+
   const lines = [
     input.title,
     'PaymentProof - Authorized Security Assessment',
@@ -25,6 +30,7 @@ export function renderAssessmentPdf(input: {
     `Run: ${input.runId}`,
     `Status: ${input.status}`,
     `Generated: ${input.generatedAt.toISOString()}`,
+    `Counts: Confirmed=${confirmed.length}, Potential=${potential.length}, Informational=${informational.length}`,
     '',
     'SUMMARY',
     input.summary,
@@ -32,16 +38,33 @@ export function renderAssessmentPdf(input: {
     'SCOPE AND LIMITATIONS',
     input.scopeNote,
     '',
-    `FINDINGS (${input.findings.length})`,
   ];
-  for (const [index, finding] of input.findings.entries()) {
-    lines.push(
-      `${index + 1}. [${String(finding.severity ?? 'UNRATED')}] ${String(finding.title ?? finding.code ?? 'Finding')}`,
-      String(finding.description ?? ''),
-      `Recommendation: ${String(finding.recommendation ?? 'Manual review required.')}`,
-      '',
-    );
+  if (input.moduleStatuses && input.moduleStatuses.length > 0) {
+    lines.push('MODULE EXECUTION STATUS');
+    for (const mod of input.moduleStatuses) {
+      lines.push(`- ${mod.label ?? mod.module}: ${mod.status}${mod.summary ? ' - ' + mod.summary : ''}`);
+    }
+    lines.push('');
   }
+  const appendSection = (heading: string, items: Array<Record<string, unknown>>) => {
+    lines.push(`${heading} (${items.length})`);
+    if (items.length === 0) {
+      lines.push('None observed.');
+      lines.push('');
+      return;
+    }
+    for (const [index, finding] of items.entries()) {
+      lines.push(
+        `${index + 1}. [${String(finding.severity ?? 'UNRATED')} | ${String(finding.confidence ?? 'MEDIUM')}] ${String(finding.title ?? finding.code ?? 'Finding')}`,
+        String(finding.description ?? ''),
+        `Recommendation: ${String(finding.recommendation ?? 'Manual review required.')}`,
+        '',
+      );
+    }
+  };
+  appendSection('CONFIRMED VULNERABILITIES', confirmed);
+  appendSection('POTENTIAL VULNERABILITIES', potential);
+  appendSection('INFORMATIONAL OBSERVATIONS', informational);
   lines.push(
     'IMPORTANT: This report contains bounded assessment observations, not proof that the target is secure.',
     'Only the explicitly approved modules and scope were assessed. Unavailable modules are not tested.',

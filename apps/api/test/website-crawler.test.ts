@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { canonicalizeCrawlUrl } from '../src/lib/website-crawler';
-import { call, enableMfa, inDays, signupWithOrg, startLabSite, targetInput, type Client } from './helpers';
+import { call, createApprovedScanRequest, createLegacyTestApp, enableMfa, inDays, signupWithOrg, startLabSite, targetInput, type Client } from './helpers';
+
+const legacyApp = createLegacyTestApp();
 
 const LAB_CRAWL_PORT = 8443; // allow-listed public scan port distinct from 8080/8081/8082
 const APPROVAL = {
@@ -159,7 +161,8 @@ describe('website crawling & public source inspection module', () => {
     }, LAB_CRAWL_PORT);
 
     try {
-      const posted = await call(c, 'post', '/api/v1/public-scans', { url: site.url, maxPages: 15, maxDepth: 2 }).expect(202);
+      const approved = await createApprovedScanRequest(c, { websiteUrl: site.url });
+      const posted = await call(c, 'post', '/api/v1/public-scans', { requestId: approved.id, maxPages: 15, maxDepth: 2 }).expect(202);
       const scan = await waitForPublicScan(c, posted.body.scan.id);
       expect(scan.status).toBe('COMPLETED');
       const crawlMod = (scan.modules as Array<{ module: string; findings: Array<{ code: string }>; data: Record<string, unknown> }>).find(
@@ -235,7 +238,7 @@ describe('website crawling & public source inspection module', () => {
   }, 25_000);
 
   it('executes WEBSITE_CRAWL inside an authorized Assessment and exposes results via GET /assessments/:id/results while respecting AssessmentScope', async () => {
-    const c = await signupWithOrg();
+    const c = await signupWithOrg(undefined, legacyApp);
     let expectedToken = '';
     const site = await startLabSite((req, res) => {
       if (req.url === '/.well-known/paymentproof-verification.txt') {

@@ -1,4 +1,5 @@
 import { safeFetch, type NetworkPolicy } from '@paymentproof/security-utils';
+import { isLabHostAllowed } from '../../lib/network';
 
 type SqlFinding = {
   code: string;
@@ -41,7 +42,7 @@ async function observe(url: URL, policy: NetworkPolicy): Promise<ProbeObservatio
  * records metadata only (never response bodies or returned database rows).
  */
 export async function runSafeSqlInjectionAssessment(targetUrl: string, approvedScope: string[]) {
-  const policy: NetworkPolicy = { allowedHostPatterns: approvedScope, allowPrivateNetworks: false };
+  const policy: NetworkPolicy = { allowedHostPatterns: approvedScope, allowPrivateNetworks: isLabHostAllowed(new URL(targetUrl).hostname) };
   const seed = await safeFetch(targetUrl, policy, {
     method: 'GET', timeoutMs: 8_000, maxBytes: 512 * 1024, maxRedirects: 3,
     headers: { accept: 'text/html,*/*' },
