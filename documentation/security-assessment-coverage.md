@@ -75,9 +75,11 @@ Deep-scan runs now support stored PDF snapshots with SHA-256 integrity hashes an
 | Database metadata connector | Implemented for PostgreSQL catalogs/settings only; TLS required, host must be operator-allowlisted, credential encrypted at rest; dedicated read-only role required |
 | Payment business-logic testing | Synthetic PP-001…PP-012 catalogue; PP-010/011 are policy simulations, separate from live recurring billing/configuration workflows |
 | Mock payment processing concurrency | Secure mock path uses a single database transaction, atomic PENDING-to-PAID update, unique event id and unique merchant transaction constraints | Applies only to synthetic PaymentProof lab records; not a real provider adapter |
-| Stripe / PayHere | Sandbox checkout creation and signature-verified webhook adapters implemented; requires test credentials and public webhook configuration; production keys are rejected/not supported |\n| Webhook signature/replay and fulfilment tests | Synthetic lab plus provider sandbox settlement; no production payment processing |
+| Stripe / PayHere | Sandbox checkout creation and signature-verified webhook adapters implemented; requires test credentials and public webhook configuration; production keys are rejected/not supported |
+| Webhook signature/replay and fulfilment tests | Synthetic lab plus provider sandbox settlement; no production payment processing |
 | Browser print-to-PDF | Implemented |
-| Managed PDF generation, signed immutable snapshots | Not implemented; browser print remains the only PDF export path |\n| Deep-scan retest lineage | Basic retest queueing and parent-run history implemented; automated finding-delta comparison and retest PDF are outstanding |
+| Managed PDF generation and immutable snapshots | Implemented for deep-scan runs; PDF bytes and snapshot stored in PostgreSQL with SHA-256 integrity hash; no public-key digital signature |
+| Deep-scan retest lineage | Parent-run linkage and finding-code delta (new/persistent/resolved) implemented; detailed evidence diff remains outstanding |
 
 Never report an unimplemented module as passed. Reports must distinguish **observed**, **suspected**, **not tested**, and **not applicable**.
 
