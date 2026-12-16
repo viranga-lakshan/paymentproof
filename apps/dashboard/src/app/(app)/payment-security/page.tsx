@@ -1,7 +1,6 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'next/navigation';
 import * as React from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,9 +19,13 @@ type Run = { mode: Mode; syntheticOnly: boolean; completedAt: string; summary: {
 export default function PaymentSecurityLabPage() {
   const { org, can } = useSession();
   const qc = useQueryClient();
-  const searchParams = useSearchParams();
-  const returnedOrderId = searchParams.get('order');
-  const returnedPayment = searchParams.get('payment');
+  const [returnedOrderId, setReturnedOrderId] = React.useState<string | null>(null);
+  const [returnedPayment, setReturnedPayment] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setReturnedOrderId(params.get('order'));
+    setReturnedPayment(params.get('payment'));
+  }, []);
   const [run, setRun] = React.useState<Run | null>(null);
   const [providerCheckout, setProviderCheckout] = React.useState<{ provider: string; checkoutUrl: string; fields?: Record<string, string> } | null>(null);
   const lab = useQuery({
