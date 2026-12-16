@@ -124,7 +124,20 @@ deepScanRequestsRouter.get('/runs', requireAuth(), requireOrg, requirePermission
       where: { id: { in: ids }, organizationId: org.id },
       select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true, expiresAt: true },
     }) : [];
-    return { ...run, ssrfCallbacks };
+    const callbackHits = ssrfCallbacks.reduce((sum, callback) => sum + callback.hitCount, 0);
+    const findings = Array.isArray(result.findings) ? [...result.findings] : [];
+    if (callbackHits > 0 && !findings.some((finding) => finding && typeof finding === 'object' && 'code' in finding && (finding as {code: unknown}).code === 'SSRF_CALLBACK_CONFIRMED')) {
+      findings.push({
+        code: 'SSRF_CALLBACK_CONFIRMED',
+        title: 'Server-side request reached the controlled callback receiver',
+        severity: 'HIGH',
+        confidence: 'HIGH',
+        description: 'The operator-controlled external callback endpoint received a request associated with this assessment token. This confirms an outbound request from the target environment, but does not prove access to an internal service or private data.',
+        recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
+        evidence: { callbackHits, firstSeenAt: ssrfCallbacks.find((callback) => callback.firstSeenAt)?.firstSeenAt?.toISOString() ?? null, lastSeenAt: ssrfCallbacks.find((callback) => callback.lastSeenAt)?.lastSeenAt?.toISOString() ?? null },
+      });
+    }
+    return { ...run, results: { ...result, findings }, ssrfCallbacks };
   }));
   res.json({ items });
 });
@@ -148,6 +161,21 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
   const findings = Array.isArray(result.findings)
     ? result.findings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object').slice(0, 100)
     : [];
+  const callbackIds = Array.isArray(result.callbackIds) ? result.callbackIds.filter((id): id is string => typeof id === 'string') : [];
+  const callbackRecords = callbackIds.length ? await prisma.ssrfCallbackToken.findMany({
+    where: { id: { in: callbackIds }, organizationId: org.id },
+    select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true },
+  }) : [];
+  const callbackHits = callbackRecords.reduce((sum, callback) => sum + callback.hitCount, 0);
+  if (callbackHits > 0) findings.push({
+    code: 'SSRF_CALLBACK_CONFIRMED',
+    title: 'Server-side request reached the controlled callback receiver',
+    severity: 'HIGH',
+    confidence: 'HIGH',
+    description: 'The operator-controlled external callback endpoint received a request associated with this assessment token. This confirms an outbound request from the target environment, but does not prove access to an internal service or private data.',
+    recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
+    evidence: { callbackHits },
+  });
   const report = renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
@@ -162,7 +190,7 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
   const snapshot = {
     requestId: run.requestId, runId: run.id, host: run.websiteHost, companyName: run.companyName,
     completedAt: run.completedAt?.toISOString() ?? null, summary: String(result.summary ?? ''),
-    scopeNote: String(result.scopeNote ?? ''), findings, reportSha256: report.sha256,
+    scopeNote: String(result.scopeNote ?? ''), findings, callbackObservations: callbackRecords, reportSha256: report.sha256,
   };
   const saved = await prisma.deepScanReport.create({
     data: { id: randomUUID(), organizationId: org.id, runId: run.id, generatedById: userId, sha256: report.sha256, contentBytes: report.bytes, snapshot },
