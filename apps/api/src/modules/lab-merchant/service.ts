@@ -105,6 +105,11 @@ export async function attemptMarkPaid(merchant: LabMerchant, order: LabOrder, si
     await recordEvent(merchant.id, order.id, signal, false);
     return { paid: false, reason: 'AMOUNT_MISMATCH' };
   }
+  const previouslyReceived = await prisma.labWebhookEvent.findUnique({
+    where: { merchantId_eventId: { merchantId: merchant.id, eventId: signal.eventId } },
+    select: { id: true },
+  });
+  if (previouslyReceived) return { paid: false, reason: 'DUPLICATE_EVENT' };
   if (order.status !== 'PENDING') {
     await recordEvent(merchant.id, order.id, signal, false);
     return { paid: false, reason: 'INVALID_STATE_TRANSITION' };
