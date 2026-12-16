@@ -126,9 +126,15 @@ deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requir
   if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'This request is not approved or its access window has expired');
   }
+  if (!request.approvedModules?.includes('SQL_INJECTION_SAFE')) {
+    throw unprocessable('MODULE_NOT_APPROVED', 'SQL injection testing was not included in the approved modules');
+  }
+
+  // The partial unique index and ON CONFLICT make this safe under concurrent
+  // requests and across multiple API instances.
   const id = randomUUID();
   const queued = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
-    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status") VALUES ($1::uuid,$2::uuid,$3::uuid,\'QUEUED\') ON CONFLICT DO NOTHING RETURNING "id"',
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status") VALUES ($1::uuid,$2::uuid,$3::uuid,\\'QUEUED\\') ON CONFLICT DO NOTHING RETURNING "id"',
     id, request.id, org.id,
   );
   if (!queued[0]) {
@@ -136,24 +142,7 @@ deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requir
   }
   await audit(req, { action: 'deepscan.run.queued', entityType: 'DeepScanRun', entityId: id, metadata: { requestId: request.id, websiteHost: request.websiteHost } });
   res.status(202).json({ run: { id, status: 'QUEUED' } });
-
-async function runDeepScanInBackground(runId: string, requestId: string, organizationId: string, websiteUrl: string, approvedScope: string[]) {
-  try {
-    const results = await runSafeSqlInjectionAssessment(websiteUrl, approvedScope);
-    await prisma.$executeRawUnsafe(
-      'UPDATE "DeepScanRun" SET "status"=\'COMPLETED\',"results"=$1::jsonb,"completedAt"=$2 WHERE "id"=$3::uuid',
-      JSON.stringify(results), new Date(), runId,
-    );
-    await audit(null, { action: 'deepscan.run.completed', entityType: 'DeepScanRun', entityId: runId, organizationId, metadata: { requestId, testedParameters: results.testedParameters, findingCount: results.findings.length } });
-  } catch (error) {
-    const message = error instanceof Error ? error.message.slice(0, 500) : 'Deep scan failed';
-    await prisma.$executeRawUnsafe(
-      'UPDATE "DeepScanRun" SET "status"=\'FAILED\',"error"=$1,"completedAt"=$2 WHERE "id"=$3::uuid',
-      message, new Date(), runId,
-    );
-    await audit(null, { action: 'deepscan.run.failed', entityType: 'DeepScanRun', entityId: runId, organizationId, metadata: { requestId, reason: message } });
-  }
-}
+});
 
 deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async (_req, res) => {
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
