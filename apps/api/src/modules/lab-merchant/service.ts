@@ -180,7 +180,8 @@ async function recordEvent(merchantId: string, orderId: string, signal: PaymentS
 }
 
 const ALLOWED_TRANSITIONS: Record<LabOrder['status'], ReadonlyArray<LabOrder['status']>> = {
-  PENDING: ['PAID', 'FAILED', 'CANCELLED'],
+  // PAID is intentionally absent: only a verified webhook may perform that transition.
+  PENDING: ['FAILED', 'CANCELLED'],
   PAID: ['FULFILLED'],
   FAILED: [],
   CANCELLED: [],
