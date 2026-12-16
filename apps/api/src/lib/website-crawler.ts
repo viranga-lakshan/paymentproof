@@ -806,6 +806,38 @@ function analyzeSourceContent(
     }
   }
 
+  // 3b. Heuristic source-to-sink correlation. This is deliberately a same-file
+  // static indicator, not taint analysis or proof that attacker-controlled data
+  // reaches the sink at runtime.
+  if (kind === 'javascript') {
+    const sourcePatterns = [
+      /\\blocation\\.(?:search|hash)\\b/i,
+      /\\bnew\\s+URLSearchParams\\s*\\(/i,
+      /\\bdocument\\.referrer\\b/i,
+      /\\b(?:localStorage|sessionStorage)\\.getItem\\s*\\(/i,
+      /\\b(?:fetch|axios)\\s*\\(/i,
+      /\\bpostMessage\\b/i,
+    ];
+    const sinkPatterns = [
+      /\\.\\s*(?:innerHTML|outerHTML)\\s*(?:\\+?=|\\+=)/i,
+      /\\.\\s*insertAdjacentHTML\\s*\\(/i,
+      /\\bdocument\\.write(?:ln)?\\s*\\(/i,
+      /\\b(?:eval|new\\s+Function)\\s*\\(/i,
+    ];
+    const matchedSources = sourcePatterns.filter((pattern) => pattern.test(content)).length;
+    const matchedDangerousSinks = sinkPatterns.filter((pattern) => pattern.test(content)).length;
+    if (matchedSources > 0 && matchedDangerousSinks > 0) {
+      pushOnce({
+        code: 'POTENTIAL_DOM_XSS_SOURCE_TO_SINK',
+        title: 'Potential untrusted-input to DOM/script-sink flow in public JavaScript',
+        severity: 'MEDIUM',
+        description: `The same publicly served JavaScript asset contains ${matchedSources} browser-input/API source pattern(s) and ${matchedDangerousSinks} dangerous DOM/script sink pattern(s). Static co-occurrence does not prove a data flow or exploitable XSS; review the relevant code paths.`,
+        recommendation: 'Trace each untrusted source to its use. Prefer textContent and safe DOM APIs, sanitize intentionally supported HTML with a maintained sanitizer, and avoid eval/string-based execution. Add context-aware output encoding and a strict CSP.',
+        evidence: { resourceUrl: artifactUrl, sourcePatternCount: matchedSources, sinkPatternCount: matchedDangerousSinks },
+      });
+    }
+  }
+
   // 4. Insecure client-side / query-parameter redirect indicators
   if (kind === 'html' || kind === 'javascript') {
     const matchedRedirects = INSECURE_REDIRECT_PATTERNS.filter((r) => r.re.test(content)).map((r) => r.label);
