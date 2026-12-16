@@ -18,7 +18,7 @@ import { hmacSha256Hex, randomToken, safeEqual } from '@paymentproof/security-ut
 export async function ensureLabMerchant(organizationId: string, targetId: string): Promise<LabMerchant> {
   const existing = await prisma.labMerchant.findUnique({ where: { targetId } });
   if (existing) return existing;
-  return prisma.labMerchant.create({ data: { organizationId, targetId, webhookSecret: randomToken(32) } });
+  return prisma.labMerchant.create({ data: { organizationId, targetId, webhookSecret: randomToken(32), insecureMode: false } });
 }
 
 export async function setInsecureMode(merchantId: string, insecureMode: boolean): Promise<void> {
