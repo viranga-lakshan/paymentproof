@@ -155,8 +155,8 @@ export function headersModule(headers: Record<string, string | string[]>): ScanM
     }
   }
   const csp = String(lower.get('content-security-policy') ?? '');
-  const scriptDirective = csp.split(';').map((part) => part.trim()).find((part) => /^script-src(?:\\s|$)/i.test(part))
-    ?? csp.split(';').map((part) => part.trim()).find((part) => /^default-src(?:\\s|$)/i.test(part))
+  const scriptDirective = csp.split(';').map((part) => part.trim()).find((part) => /^script-src(?:\s|$)/i.test(part))
+    ?? csp.split(';').map((part) => part.trim()).find((part) => /^default-src(?:\s|$)/i.test(part))
     ?? '';
   if (/'unsafe-eval'/i.test(scriptDirective)) {
     findings.push({
