@@ -1,6 +1,7 @@
 import { prisma } from '@paymentproof/database';
 import { randomToken, sha256Hex, safeFetch, type NetworkPolicy } from '@paymentproof/security-utils';
 import { randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 
 const SSRF_PARAM = /^(url|uri|src|source|dest|destination|redirect|return|callback|webhook|image|avatar|feed|fetch|proxy|endpoint|link)$/i;
 const MAX_CANDIDATES = 3;
@@ -24,7 +25,7 @@ export async function runSafeSsrfCallbackAssessment(
   requestId: string,
 ) {
   const callbackUrl = new URL(callbackBaseUrl);
-  if (callbackUrl.protocol !== 'https:' && callbackUrl.hostname !== 'localhost') {
+  if (callbackUrl.protocol !== 'https:' || isIP(callbackUrl.hostname) || callbackUrl.hostname === 'localhost' || callbackUrl.username || callbackUrl.password || callbackUrl.search || callbackUrl.hash) {
     throw new Error('SSRF callback receiver must use HTTPS');
   }
   const token = randomToken(32);
