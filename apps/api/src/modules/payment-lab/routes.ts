@@ -59,7 +59,7 @@ paymentLabRouter.post('/providers/stripe/checkout', requirePermission('labmercha
   const input = parse(providerCheckoutSchema, req.body);
   const { merchant } = await getOrCreateLab(org.id, user.id);
   const order = await createLabOrder(merchant.id, input);
-  let checkout;
+  let checkout: Awaited<ReturnType<typeof createStripeSandboxCheckout>>;
   try {
     checkout = await createStripeSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
   } catch (error) {
@@ -75,7 +75,7 @@ paymentLabRouter.post('/providers/payhere/checkout', requirePermission('labmerch
   const input = parse(providerCheckoutSchema.extend({ currency: z.enum(['LKR', 'USD']) }), req.body);
   const { merchant } = await getOrCreateLab(org.id, user.id);
   const order = await createLabOrder(merchant.id, input);
-  let checkout;
+  let checkout: ReturnType<typeof createPayHereSandboxCheckout>;
   try {
     checkout = createPayHereSandboxCheckout({ orderId: order.id, amountCents: order.amountCents, currency: order.currency });
   } catch (error) {
