@@ -37,6 +37,7 @@ type SqlRunResult = {
   requestsSent: number;
   tested: Array<Record<string, string | number>>;
   findings: SqlFinding[];
+  callbackIds?: string[];
 };
 
 type DeepScanRun = {
@@ -95,7 +96,7 @@ export default function DeepScanAccessPage() {
     <>
       <PageHeader
         title="Authorized Deep Security Assessments"
-        description="Run the bounded SQL injection assessment only against websites whose written authorization, exact host scope, module and expiry have been approved by a platform administrator."
+        description="Run only the separately approved, bounded SQL injection, inert reflected-input and external SSRF callback modules against the reviewed host scope and active authorization window."
       />
       <FormError error={requests.error} />
       <FormError error={runs.error} />
@@ -116,7 +117,8 @@ export default function DeepScanAccessPage() {
             const modules = item.approvedModules ?? [];
             const sqlApproved = modules.includes('SQL_INJECTION_SAFE');
             const xssApproved = modules.includes('XSS_REFLECTION_SAFE');
-            const canRunAssessment = sqlApproved || xssApproved;
+            const ssrfApproved = modules.includes('SSRF_CALLBACK_SAFE');
+            const canRunAssessment = sqlApproved || xssApproved || ssrfApproved;
             const activeRun = runItems.find((run) => run.requestId === item.id && (run.status === 'QUEUED' || run.status === 'RUNNING'));
             const itemRuns = runItems.filter((run) => run.requestId === item.id);
             return (
@@ -155,7 +157,7 @@ export default function DeepScanAccessPage() {
                       )}
                     </div>
                   ) : (
-                    <p className="text-sm text-muted">Neither SQL_INJECTION_SAFE nor XSS_REFLECTION_SAFE was included in the approved modules. Ask the administrator to review an updated authorization request.</p>
+                    <p className="text-sm text-muted">No supported active verification module (SQL, reflected-input or SSRF callback) was included in the approved modules. Ask the administrator to review an updated authorization request.</p>
                   )}
 
                   {itemRuns.length > 0 && (
@@ -185,6 +187,9 @@ export default function DeepScanAccessPage() {
                               <p className="text-sm text-muted">{run.results.summary}</p>
                               <p className="text-xs text-muted">{run.results.testedParameters} parameter(s) reviewed · {run.results.requestsSent} bounded request(s)</p>
                               <p className="text-xs text-muted">{run.results.scopeNote}</p>
+                              {run.results.callbackIds && run.results.callbackIds.length > 0 && (
+                                <p className="text-xs text-muted">SSRF callback token(s) registered: {run.results.callbackIds.join(', ')}. Callback observations may arrive asynchronously.</p>
+                              )}
                               {run.results.findings.length === 0 ? (
                                 <p className="text-sm text-muted">No SQL injection indicators were observed in the eligible parameters. This does not prove the application is free of SQL injection.</p>
                               ) : (
