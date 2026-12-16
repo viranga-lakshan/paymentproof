@@ -77,3 +77,28 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 | Managed PDF generation, signed immutable snapshots and retest workflow | Not implemented |
 
 Never report an unimplemented module as passed. Reports must distinguish **observed**, **suspected**, **not tested**, and **not applicable**.
+
+
+## Synthetic Payment Security Lab (implemented)
+
+The authenticated dashboard route `/payment-security` calls the organization-scoped `/api/v1/payment-lab` API. The backend provisions a synthetic `LOCAL_LAB` target under a reserved `.localhost` name and a mock merchant; it does not make network requests to that hostname. New lab merchants start in **SECURE** mode. Switching to Vulnerable Demo, resetting fixtures, and changing the mode require the `labmerchant.manage` permission and MFA. Running scenarios requires `labmerchant.view`.
+
+The run endpoint executes PP-001…PP-012 against synthetic records only. PP-010 (subscription billing) and PP-011 (administrative configuration governance) remain explicitly skipped because their dedicated fixtures are not implemented. The API returns scenario evidence and records a redacted audit summary.
+
+## Synthetic API Authentication / IDOR Lab (implemented)
+
+The authenticated dashboard route `/api-security` calls `/api/v1/api-security-lab/run`. It evaluates deterministic policy scenarios using synthetic users and tenant-owned objects:
+
+- Unauthenticated request to a protected resource.
+- Cross-tenant object read and update (IDOR / broken object-level authorization).
+- Viewer attempting a privileged operation.
+- Member attempting to delete another user's private object.
+- Authorized owner access within their own tenant.
+
+The Secure policy should pass the defined expected outcomes. Vulnerable Demo intentionally allows requests to demonstrate the impact of missing authentication and authorization checks. The run is audit logged.
+
+**Important limitation:** this is a policy simulator, not an active scanner for customer APIs. It does not accept credentials, call supplied endpoints, or inspect a real application's authorization logic. A separate authorized integration is required for real API testing, using owner-provided least-privilege test identities, explicitly approved endpoints, synthetic records, strict request budgets and no destructive operations.
+
+## Dashboard navigation
+
+Payment Security Lab and API Auth & IDOR Lab are now enabled for organization members with the lab viewing permission. Management actions remain separately protected by the lab management permission and MFA.
