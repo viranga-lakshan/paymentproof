@@ -376,6 +376,7 @@ deepScanRequestsRouter.post('/:id/database-metadata-config', requireAuth(), requ
     throw unprocessable('DATABASE_METADATA_NOT_APPROVED', 'Database metadata review requires current explicit administrator approval');
   }
   const parsedUrl = new URL(input.connectionString);
+  if (parsedUrl.protocol !== 'postgresql:' && parsedUrl.protocol !== 'postgres:') throw unprocessable('INVALID_DATABASE_URL', 'Only PostgreSQL connection strings are accepted');
   const allowedHosts = config().DB_METADATA_ALLOWED_HOSTS;
   const databaseHostPort = parsedUrl.hostname.toLowerCase() + ':' + (parsedUrl.port || '5432');
   if (!allowedHosts.includes(databaseHostPort)) throw unprocessable('DATABASE_HOST_NOT_ALLOWED', 'Database host and port are not in the operator allowlist');
