@@ -20,6 +20,7 @@ export default function PaymentSecurityLabPage() {
   const { org, can } = useSession();
   const qc = useQueryClient();
   const [run, setRun] = React.useState<Run | null>(null);
+  const [providerCheckout, setProviderCheckout] = React.useState<{ provider: string; checkoutUrl: string; fields?: Record<string, string> } | null>(null);
   const lab = useQuery({
     queryKey: ['payment-lab', org.id],
     queryFn: () => api<{ lab: { id: string; mode: Mode; syntheticOnly: boolean; orderCount: number; eventCount: number; testCodes: string[] } }>('/payment-lab'),
@@ -27,6 +28,13 @@ export default function PaymentSecurityLabPage() {
   const execute = useMutation({
     mutationFn: () => api<{ run: Run }>('/payment-lab/run', { method: 'POST', body: { resetFixtures: true } }),
     onSuccess: ({ run: result }) => setRun(result),
+  });
+  const createProviderCheckout = useMutation({
+    mutationFn: (provider: 'stripe' | 'payhere') => api<{ checkout: { provider: string; checkoutUrl: string; fields?: Record<string, string> } }>(`/payment-lab/providers/${provider}/checkout`, {
+      method: 'POST',
+      body: { amountCents: 1000, currency: provider === 'payhere' ? 'LKR' : 'USD' },
+    }),
+    onSuccess: ({ checkout }) => setProviderCheckout(checkout),
   });
   const changeMode = useMutation({
     mutationFn: (mode: Mode) => api<{ mode: Mode }>('/payment-lab/mode', { method: 'PATCH', body: { mode } }),
@@ -40,7 +48,7 @@ export default function PaymentSecurityLabPage() {
 
   return (
     <>
-      <PageHeader title="Payment Security Lab" description="Run payment-integrity scenarios against synthetic customers, orders and mock webhook events. No live payment provider or merchant website is contacted." />
+      <PageHeader title="Payment Security Lab" description="Run synthetic payment-integrity scenarios and optional Stripe / PayHere sandbox checkout flows. Production payment credentials are not accepted by these adapters." />
       <Card className="mb-4 border-info/30">
         <CardContent className="flex items-start gap-3 pt-5">
           <Badge tone="info">Synthetic lab only</Badge>
@@ -84,6 +92,24 @@ export default function PaymentSecurityLabPage() {
               </CardContent>
             </Card>
           </div>
+          <Card className="mt-4">
+            <CardHeader><CardTitle>Provider sandbox integrations</CardTitle><CardDescription>Optional external sandbox checkout. These buttons never use production credentials or charge real money.</CardDescription></CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" loading={createProviderCheckout.isPending && createProviderCheckout.variables === 'stripe'} onClick={() => createProviderCheckout.mutate('stripe')}>Create Stripe test checkout · USD 10</Button>
+                <Button size="sm" variant="secondary" loading={createProviderCheckout.isPending && createProviderCheckout.variables === 'payhere'} onClick={() => createProviderCheckout.mutate('payhere')}>Create PayHere sandbox checkout · LKR 10</Button>
+              </div>
+              <FormError error={createProviderCheckout.error} />
+              {providerCheckout?.provider === 'STRIPE_SANDBOX' && <a className="text-sm font-medium text-primary underline" href={providerCheckout.checkoutUrl}>Continue to Stripe test checkout</a>}
+              {providerCheckout?.provider === 'PAYHERE_SANDBOX' && providerCheckout.fields && (
+                <form action={providerCheckout.checkoutUrl} method="POST" className="space-y-2">
+                  {Object.entries(providerCheckout.fields).map(([key, value]) => <input key={key} type="hidden" name={key} value={value} />)}
+                  <Button size="sm" type="submit">Continue to PayHere sandbox checkout</Button>
+                </form>
+              )}
+              <p className="text-xs text-muted">Webhook callbacks are signature-verified and settle only the matching synthetic lab order. Configure sandbox-only secrets in deployment environment variables; never paste credentials into the dashboard or source code.</p>
+            </CardContent>
+          </Card>
           {run && <Card className="mt-4">
             <CardHeader>
               <div className="flex w-full flex-wrap items-center justify-between gap-2">
