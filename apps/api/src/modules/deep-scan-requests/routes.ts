@@ -3,7 +3,7 @@ import { httpUrlSchema, z } from '@paymentproof/validation';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import ipaddr from 'ipaddr.js';
-import { normalizeHost } from '@paymentproof/security-utils';
+import { normalizeHost, normalizeHostPattern } from '@paymentproof/security-utils';
 import { audit } from '../../lib/audit';
 import { tenant } from '../../lib/context';
 import { forbidden, notFound, unprocessable } from '../../lib/errors';
@@ -11,6 +11,7 @@ import { parse } from '../../lib/validate';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { logger } from '../../lib/logger';
+import { publicScanLimiter } from '../../middleware/rate-limit';
 
 export const deepScanRequestsRouter = Router();
 const modules = ['SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL'] as const;
@@ -57,8 +58,9 @@ function hostOf(value: string) {
   return host;
 }
 function safeScope(scope: string[], host: string) {
-  const normalized = [...new Set(scope.map((s) => s.trim().toLowerCase().replace(/\.$/, '')))];
-  if (normalized.some((s) => { const base = s.startsWith('*.') ? s.slice(2) : s; return (s.includes('*') && !s.startsWith('*.')) || (base !== host && !base.endsWith('.' + host)); })) {
+  let normalized: string[];
+  try { normalized = [...new Set(scope.map(normalizeHostPattern))]; } catch { throw unprocessable('SCOPE_MISMATCH', 'Invalid host scope pattern'); }
+  if (normalized.some((s) => { const base = s.startsWith('*.') ? s.slice(2) : s; return base !== host && !base.endsWith('.' + host); })) {
     throw unprocessable('SCOPE_MISMATCH', 'Scope must be the submitted website host or a related subdomain');
   }
   return normalized;
@@ -105,7 +107,7 @@ deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermis
   res.json({ items: runs });
 });
 
-deepScanRequestsRouter.post('/:id/run', requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
+deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
   const { user, org } = tenant(req);
   const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1', req.params.id, org.id,
@@ -115,6 +117,10 @@ deepScanRequestsRouter.post('/:id/run', requireAuth(), requireOrg, requirePermis
   if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'This request is not approved or its access window has expired');
   }
+  const running = await prisma.$queryRawUnsafe<Array<{ count: bigint }>>(
+    'SELECT COUNT(*)::bigint AS count FROM "DeepScanRun" WHERE "requestId"=$1::uuid AND "status"=\'RUNNING\'', request.id,
+  );
+  if (Number(running[0]?.count ?? 0) >= 1) throw unprocessable('DEEP_SCAN_ALREADY_RUNNING', 'A deep scan is already running for this request');
   if (!request.approvedModules?.includes('SQL_INJECTION_SAFE')) {
     throw unprocessable('MODULE_NOT_APPROVED', 'SQL injection testing was not included in the approved modules');
   }
