@@ -69,6 +69,29 @@ function findingDeltaNote(value: unknown): string {
   return ' Retest comparison — ' + parts.join('; ') + '.';
 }
 
+async function loadRetestParent(parentId: string | undefined, requestId: string, organizationId: string) {
+  if (!parentId) return null;
+  const rows = await prisma.$queryRawUnsafe<Array<{ id: string; results: unknown }>>(
+    'SELECT "id","results" FROM "DeepScanRun" WHERE "id"=$1::uuid AND "requestId"=$2::uuid AND "organizationId"=$3::uuid AND "status"=\'COMPLETED\' LIMIT 1',
+    parentId, requestId, organizationId,
+  );
+  if (!rows[0]) throw unprocessable('INVALID_RETEST_PARENT', 'Retest parent must be a completed run for this approved request');
+  return rows[0];
+}
+
+function calculateFindingDelta(current: unknown[], previousResults: unknown) {
+  const previous = previousResults && typeof previousResults === 'object' && Array.isArray((previousResults as Record<string, unknown>).findings)
+    ? (previousResults as { findings: unknown[] }).findings : [];
+  const codes = (items: unknown[]) => items.map((item) => item && typeof item === 'object' && 'code' in item ? String((item as { code: unknown }).code) : 'UNKNOWN');
+  const oldCodes = codes(previous);
+  const newCodes = codes(current);
+  return {
+    new: [...new Set(newCodes.filter((code) => !oldCodes.includes(code)))],
+    persistent: [...new Set(newCodes.filter((code) => oldCodes.includes(code)))],
+    resolved: [...new Set(oldCodes.filter((code) => !newCodes.includes(code)))],
+  };
+}
+
 deepScanRequestsRouter.get('/', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
@@ -365,6 +388,7 @@ deepScanRequestsRouter.post('/:id/database-metadata-config', requireAuth(), requ
 
 deepScanRequestsRouter.post('/:id/database-metadata-review', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
   const { org } = tenant(req);
+  const { retestOfRunId } = parse(z.object({ retestOfRunId: z.uuid().optional() }), req.body ?? {});
   const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
     req.params.id, org.id,
@@ -378,17 +402,21 @@ deepScanRequestsRouter.post('/:id/database-metadata-review', publicScanLimiter, 
   if (!integration) throw unprocessable('DATABASE_CONNECTOR_NOT_CONFIGURED', 'Configure an allow-listed TLS read-only PostgreSQL connection first');
   const aad = `integration:${org.id}:DATABASE_METADATA_READONLY`;
   const stored = JSON.parse(new SecretBox(config().DATA_ENCRYPTION_KEY).decrypt(integration.configEnc, aad)) as { connectionString: string };
+  const parent = await loadRetestParent(retestOfRunId, request.id, org.id);
   const results = await runDatabaseMetadataReview(stored.connectionString);
+  const findingDelta = parent ? calculateFindingDelta(results.findings, parent.results) : undefined;
   const runId = randomUUID();
+  const storedResults = { module: results.module, summary: results.summary, scopeNote: results.scopeNote, testedParameters: results.tableCount, requestsSent: 0, tested: [], findings: results.findings, database: results.database, roleCount: results.roleCount, tableCount: results.tableCount, extensionCount: results.extensionCount, settings: results.settings, ...(findingDelta ? { findingDelta } : {}) };
   await prisma.$executeRawUnsafe(
-    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status","results","startedAt","completedAt") VALUES ($1::uuid,$2::uuid,$3::uuid,\'COMPLETED\',$4::jsonb,NOW(),NOW())',
-    runId, request.id, org.id, JSON.stringify({ module: results.module, summary: results.summary, scopeNote: results.scopeNote, testedParameters: results.tableCount, requestsSent: 0, tested: [], findings: results.findings, database: results.database, roleCount: results.roleCount, tableCount: results.tableCount, extensionCount: results.extensionCount, settings: results.settings }),
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status","results","retestOfRunId","startedAt","completedAt") VALUES ($1::uuid,$2::uuid,$3::uuid,\'COMPLETED\',$4::jsonb,$5::uuid,NOW(),NOW())',
+    runId, request.id, org.id, JSON.stringify(storedResults), parent?.id ?? null,
   );
-  await audit(req, { action: 'deepscan.database_metadata.completed', entityType: 'DeepScanRun', entityId: runId, organizationId: org.id, metadata: { requestId: request.id, findings: results.findings.length, tablesReviewed: results.tableCount, roleCount: results.roleCount, readOnly: true } });
-  res.json({ run: { id: runId, module: results.module, completedAt: new Date().toISOString(), results } });
+  await audit(req, { action: 'deepscan.database_metadata.completed', entityType: 'DeepScanRun', entityId: runId, organizationId: org.id, metadata: { requestId: request.id, retestOfRunId: parent?.id ?? null, findings: results.findings.length, tablesReviewed: results.tableCount, roleCount: results.roleCount, readOnly: true } });
+  res.json({ run: { id: runId, retestOfRunId: parent?.id ?? null, module: results.module, completedAt: new Date().toISOString(), results: storedResults } });
 });
 
 const apiAuthzTestSchema = z.object({
+  retestOfRunId: z.uuid().optional(),
   unauthenticatedPath: z.string().trim().min(1).max(500).refine((v) => v.startsWith('/') && !v.startsWith('//')),
   ownerResourcePath: z.string().trim().min(1).max(500).refine((v) => v.startsWith('/') && !v.startsWith('//')),
   crossTenantResourcePath: z.string().trim().min(1).max(500).refine((v) => v.startsWith('/') && !v.startsWith('//')),
@@ -411,24 +439,28 @@ deepScanRequestsRouter.post('/:id/api-authz-test', publicScanLimiter, requireAut
   if (!request.approvedModules?.includes('API_SECURITY')) {
     throw unprocessable('MODULE_NOT_APPROVED', 'API_SECURITY was not included in the approved modules');
   }
-  const results = await runReadOnlyApiAuthorizationChecks({
+  const { retestOfRunId, ...credentials } = input;
+  const parent = await loadRetestParent(retestOfRunId, request.id, org.id);
+  const rawResults = await runReadOnlyApiAuthorizationChecks({
     baseUrl: request.websiteUrl,
     approvedScope: request.approvedScope ?? [request.websiteHost],
-    ...input,
+    ...credentials,
   });
+  const findingDelta = parent ? calculateFindingDelta(rawResults.findings, parent.results) : undefined;
+  const results = { ...rawResults, ...(findingDelta ? { findingDelta } : {}) };
   const runId = randomUUID();
   await prisma.$executeRawUnsafe(
-    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status","results","startedAt","completedAt") VALUES ($1::uuid,$2::uuid,$3::uuid,\'COMPLETED\',$4::jsonb,NOW(),NOW())',
-    runId, request.id, org.id, JSON.stringify(results),
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status","results","retestOfRunId","startedAt","completedAt") VALUES ($1::uuid,$2::uuid,$3::uuid,\'COMPLETED\',$4::jsonb,$5::uuid,NOW(),NOW())',
+    runId, request.id, org.id, JSON.stringify(results), parent?.id ?? null,
   );
   await audit(req, {
     action: 'deepscan.api_authz.completed',
     entityType: 'DeepScanRun',
     entityId: runId,
     organizationId: org.id,
-    metadata: { requestId: request.id, tested: results.tested.length, requestsSent: results.requestsSent, findingCount: results.findings.length, credentialsPersisted: false },
+    metadata: { requestId: request.id, retestOfRunId: parent?.id ?? null, tested: results.tested.length, requestsSent: results.requestsSent, findingCount: results.findings.length, credentialsPersisted: false },
   });
-  res.json({ run: { id: runId, module: results.module, syntheticOnly: false, completedAt: new Date().toISOString(), summary: { total: results.tested.length, findings: results.findings.length }, results } });
+  res.json({ run: { id: runId, retestOfRunId: parent?.id ?? null, module: results.module, syntheticOnly: false, completedAt: new Date().toISOString(), summary: { total: results.tested.length, findings: results.findings.length }, results } });
 });
 
 deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
