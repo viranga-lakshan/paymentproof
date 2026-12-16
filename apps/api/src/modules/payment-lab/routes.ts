@@ -42,6 +42,17 @@ const providerCheckoutSchema = z.object({
   currency: z.string().trim().regex(/^[A-Za-z]{3}$/).transform((v) => v.toUpperCase()),
 });
 
+paymentLabRouter.get('/orders/:orderId', requirePermission('labmerchant.view'), async (req, res) => {
+  const { org, user } = tenant(req);
+  const { merchant } = await getOrCreateLab(org.id, user.id);
+  const order = await prisma.labOrder.findFirst({
+    where: { id: req.params.orderId, merchantId: merchant.id },
+    select: { id: true, amountCents: true, currency: true, status: true, createdAt: true, fulfilledAt: true },
+  });
+  if (!order) throw notFound('Sandbox payment order');
+  res.json({ order });
+});
+
 paymentLabRouter.post('/providers/stripe/checkout', requirePermission('labmerchant.view'), async (req, res) => {
   const { org, user } = tenant(req);
   const input = parse(providerCheckoutSchema, req.body);
