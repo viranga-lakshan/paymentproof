@@ -15,7 +15,7 @@ async function get(url: URL, policy: NetworkPolicy, bearerToken?: string): Promi
     method: 'GET',
     timeoutMs: 6_000,
     maxBytes: 64 * 1024,
-    maxRedirects: 1,
+    maxRedirects: 0,
     headers: {
       accept: 'application/json',
       ...(bearerToken ? { authorization: `Bearer ${bearerToken}` } : {}),
