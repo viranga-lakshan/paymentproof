@@ -10,6 +10,7 @@ import { forbidden, notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
 import { publicScanLimiter } from '../../middleware/rate-limit';
+import { renderAssessmentPdf } from './pdf-report';
 
 export const deepScanRequestsRouter = Router();
 const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE'] as const;
@@ -111,6 +112,43 @@ deepScanRequestsRouter.get('/runs', requireAuth(), requireOrg, requirePermission
     org.id,
   );
   res.json({ items: runs });
+});
+
+deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const rows = await prisma.$queryRawUnsafe<Array<{
+    id: string; requestId: string; status: string; results: unknown; completedAt: Date | null;
+    websiteHost: string; companyName: string;
+  }>>(
+    'SELECT r."id",r."requestId",r."status",r."results",r."completedAt",d."websiteHost",d."companyName" FROM "DeepScanRun" r JOIN "DeepScanRequest" d ON d."id"=r."requestId" WHERE r."id"=$1::uuid AND r."organizationId"=$2::uuid AND d."organizationId"=$2::uuid LIMIT 1',
+    req.params.runId, org.id,
+  );
+  const run = rows[0];
+  if (!run) throw notFound('Assessment run');
+  if (run.status !== 'COMPLETED' || !run.results || typeof run.results !== 'object') {
+    throw unprocessable('REPORT_NOT_READY', 'A completed assessment with stored results is required');
+  }
+  const result = run.results as Record<string, unknown>;
+  const findings = Array.isArray(result.findings)
+    ? result.findings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object').slice(0, 100)
+    : [];
+  const report = renderAssessmentPdf({
+    title: `Security Assessment - ${run.companyName}`,
+    generatedAt: run.completedAt ?? new Date(),
+    requestId: run.requestId,
+    runId: run.id,
+    host: run.websiteHost,
+    status: run.status,
+    summary: String(result.summary ?? 'Assessment completed; see finding list.'),
+    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.'),
+    findings,
+  });
+  res.setHeader('content-type', 'application/pdf');
+  res.setHeader('content-disposition', `attachment; filename="paymentproof-assessment-${run.id}.pdf"`);
+  res.setHeader('content-length', String(report.bytes.length));
+  res.setHeader('x-report-sha256', report.sha256);
+  res.setHeader('cache-control', 'private, no-store');
+  res.status(200).send(report.bytes);
 });
 
 deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
