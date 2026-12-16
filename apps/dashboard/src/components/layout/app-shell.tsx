@@ -51,7 +51,6 @@ const NAV: Array<{ heading: string; items: NavItem[] }> = [
     items: [
       { label: 'Overview', href: '/overview', icon: LayoutDashboard },
       { label: 'Website Scanner', href: '/scanner', icon: Globe, permission: 'publicscan.view' },
-      { label: 'Deep Scan Access', href: '/deep-scans', icon: ShieldCheck, permission: 'publicscan.create' },
       { label: 'Payment Security Lab', href: '/payment-security', icon: CreditCard, permission: 'labmerchant.view' },
       { label: 'API Auth & IDOR Lab', href: '/api-security', icon: Network, permission: 'labmerchant.view' },
     ],
