@@ -27,6 +27,7 @@ export async function runDatabaseMetadataReview(connectionString: string) {
     await client.$connect();
     const result = await client.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+      await tx.$executeRawUnsafe("SET LOCAL statement_timeout = '5000ms'");
       const identity = await tx.$queryRawUnsafe<Array<{ database: string; username: string; server_version: string }>>(
         'SELECT current_database() AS database, current_user AS username, current_setting(\'server_version\') AS server_version',
       );
@@ -45,7 +46,7 @@ export async function runDatabaseMetadataReview(connectionString: string) {
       return { identity: identity[0] ?? null, roles, rls, extensions, settings };
     }, { timeout: 15000 });
     const findings: Array<{ code: string; severity: 'HIGH' | 'MEDIUM' | 'LOW'; title: string; description: string; recommendation: string }> = [];
-    for (const role of result.roles) {
+    const currentRole = result.roles.find((role) => role.rolname === result.identity?.username);\n    if (!currentRole) throw new Error('Could not verify the configured database role');\n    if (currentRole.rolsuper || currentRole.rolcreatedb || currentRole.rolcreaterole || currentRole.rolreplication || currentRole.rolbypassrls) {\n      throw new Error('Database connector role has elevated privileges; use a dedicated least-privilege read-only role');\n    }\n    for (const role of result.roles) {
       if (role.rolsuper) findings.push({ code: 'DB_LOGIN_SUPERUSER', severity: 'HIGH', title: 'Login role has superuser privileges', description: `Login role "${role.rolname}" has PostgreSQL superuser privileges.`, recommendation: 'Use a dedicated least-privilege application role; reserve superuser for controlled administration.' });
       if (role.rolcreatedb || role.rolcreaterole || role.rolreplication || role.rolbypassrls) findings.push({ code: 'DB_LOGIN_ELEVATED_PRIVILEGE', severity: 'MEDIUM', title: 'Login role has elevated database privileges', description: `Login role "${role.rolname}" has database administration or row-security bypass privileges.`, recommendation: 'Remove unnecessary CREATEDB, CREATEROLE, REPLICATION and BYPASSRLS privileges.' });
     }
