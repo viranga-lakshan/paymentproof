@@ -31,7 +31,7 @@ function DeepScanRequestCard({ item, timeZone }: { item: RequestItem; timeZone: 
   const qc = useQueryClient();
   const runs = useQuery({
     queryKey: ['deep-scan-runs', item.id],
-    queryFn: () => api<{ items: Array<{id:string;status:string;results?: {summary?:string;testedParameters?:number;requestsSent?:number;findings?:Array<{code:string;title:string;severity:string;description:string;recommendation:string}>};error?:string}> }>(`/deep-scan-requests/${item.id}/runs`),
+    queryFn: () => api<{ items: Array<{id:string;status:string;results?: {summary?:string;testedParameters?:number;requestsSent?:number;findings?:Array<{code:string;title:string;severity:string;description:string;recommendation:string;evidence:Record<string,unknown>}>};error?:string}> }>(`/deep-scan-requests/${item.id}/runs`),
     refetchInterval: (q) => q.state.data?.items.some((r) => r.status === 'RUNNING') ? 2000 : false,
   });
   const run = useMutation({
@@ -47,7 +47,7 @@ function DeepScanRequestCard({ item, timeZone }: { item: RequestItem; timeZone: 
       {item.reviewNotes && <p className="mt-2 text-sm text-muted">{item.reviewNotes}</p>}
       {item.status === 'APPROVED' && item.approvedModules?.includes('SQL_INJECTION_SAFE') && (
         <div className="mt-3 border-t border-border pt-3">
-          <Button size="sm" onClick={() => run.mutate()} loading={run.isPending}>Run approved SQL injection checks</Button>
+          <Button size="sm" onClick={() => run.mutate()} loading={run.isPending} disabled={run.isPending || runs.data?.items.some((r) => r.status === 'RUNNING')}>Run approved SQL injection checks</Button>
           <FormError error={run.error} />
           {runs.data?.items.map((r) => (
             <div key={r.id} className="mt-3 rounded-lg bg-surface-2 p-3">
@@ -55,7 +55,7 @@ function DeepScanRequestCard({ item, timeZone }: { item: RequestItem; timeZone: 
               {r.error && <p className="mt-2 text-xs text-danger">{r.error}</p>}
               {r.results && <>
                 <p className="mt-2 text-xs text-muted">{r.results.summary} · {r.results.testedParameters ?? 0} parameters · {r.results.requestsSent ?? 0} requests</p>
-                {r.results.findings?.length ? r.results.findings.map((finding, i) => <div key={finding.code + i} className="mt-2 border-t border-border pt-2"><div className="flex flex-wrap items-center gap-2"><Badge tone={finding.severity === 'HIGH' ? 'danger' : 'warn'}>{finding.severity}</Badge><span className="text-sm font-medium">{finding.title}</span></div><p className="mt-1 text-xs text-muted">{finding.description}</p><p className="mt-1 text-xs"><strong>Fix:</strong> {finding.recommendation}</p></div>) : <p className="mt-2 text-xs text-muted">No SQL injection indicators were detected in the tested public GET parameters. This does not prove all backend inputs are safe.</p>}
+                {r.results.findings?.length ? r.results.findings.map((finding, i) => <div key={finding.code + i} className="mt-2 border-t border-border pt-2"><div className="flex flex-wrap items-center gap-2"><Badge tone={finding.severity === 'HIGH' ? 'danger' : 'warn'}>{finding.severity}</Badge><span className="text-sm font-medium">{finding.title}</span></div><p className="mt-1 text-xs text-muted">{finding.description}</p><p className="mt-1 text-xs"><strong>Fix:</strong> {finding.recommendation}</p><pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-[11px] text-faint">{JSON.stringify(finding.evidence, null, 2)}</pre></div>) : <p className="mt-2 text-xs text-muted">No SQL injection indicators were detected in the tested public GET parameters. This does not prove all backend inputs are safe.</p>}
               </>}
             </div>
           ))}
