@@ -5,11 +5,11 @@ PaymentProof is a website security assessment platform for software development 
 ## Product workflow
 
 - **Part A — Public website scan:** Enter a public live website URL and run a passive, read-only inspection. No DNS TXT verification, verification file, website-owner approval, or separate assessment approval is required for this scan.
-- **Part B — Deep security assessment:** A company submits its website, requested scope and testing modules, then emails company permission documents to the PaymentProof review team. A platform administrator manually reviews the documents and approves or rejects the request. Approved access is limited to the reviewed host scope, modules and expiry window. Active tests are not enabled while a request is pending.
+- **Part B — Deep security assessment:** A company submits its website, requested scope and testing modules, then emails company permission documents to the PaymentProof review team. A platform administrator manually reviews the documents and approves or rejects the request. Approved access is limited to the reviewed host scope, modules and expiry window. The first active module now performs bounded, non-destructive SQL injection checks against discovered public GET query parameters; additional authenticated API/backend modules remain under development.
 - **Deep-scan review:** Platform administrators use the review queue to record document receipt, review notes, approved scope, modules and expiry. Every decision is recorded in the audit log.
 - **Part C — Software-company website review:** Software teams use Part A on websites they build or maintain, before launch and after deployment. They can review the risk score, findings, severity, evidence, and recommended fixes, then scan again after remediation.
 
-**Important:** The no-website-verification workflow applies to passive public observations only. Users still sign in to PaymentProof, and scans remain isolated to their organization. The scanner does not log in to a target, submit forms, place orders, access private backend resources, or prove an internal vulnerability.
+**Important:** The no-website-verification workflow applies to passive public observations. Active deep tests require a manually reviewed company request and time-limited scope approval. Users still sign in to PaymentProof, and scans remain isolated to their organization. The scanner does not log in to a target, submit forms, place orders, access private backend resources, or prove an internal vulnerability.
 
 ## Status
 
