@@ -229,7 +229,7 @@ async function pp012(merchant: LabMerchant): Promise<PpTestResult> {
 
 const RUNNERS: Record<string, (merchant: LabMerchant) => Promise<PpTestResult>> = {
   'PP-001': pp001, 'PP-002': pp002, 'PP-003': pp003, 'PP-004': pp004, 'PP-005': pp005,
-  'PP-006': pp006, 'PP-007': pp007, 'PP-008': pp008, 'PP-009': pp009, 'PP-010': () => pp010(), 'PP-011': () => pp011(), 'PP-012': pp012,
+  'PP-006': pp006, 'PP-007': pp007, 'PP-008': pp008, 'PP-009': pp009, 'PP-010': pp010, 'PP-011': pp011, 'PP-012': pp012,
 };
 
 export const PP_TEST_CODES = Object.keys(RUNNERS);
