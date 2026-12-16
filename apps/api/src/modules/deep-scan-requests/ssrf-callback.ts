@@ -40,6 +40,9 @@ export async function runSafeSsrfCallbackAssessment(
   const seed = await safeFetch(targetUrl, policy, {
     method: 'GET', timeoutMs: 8_000, maxBytes: 512 * 1024, maxRedirects: 3,
     headers: { accept: 'text/html,*/*' },
+  }).catch(async (error) => {
+    await prisma.ssrfCallbackToken.delete({ where: { id: callbackId } }).catch(() => undefined);
+    throw error;
   });
   const seedUrl = new URL(seed.url);
   const html = seed.body.toString('utf8');
