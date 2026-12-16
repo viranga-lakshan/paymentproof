@@ -1,6 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'next/navigation';
 import * as React from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,11 +20,20 @@ type Run = { mode: Mode; syntheticOnly: boolean; completedAt: string; summary: {
 export default function PaymentSecurityLabPage() {
   const { org, can } = useSession();
   const qc = useQueryClient();
+  const searchParams = useSearchParams();
+  const returnedOrderId = searchParams.get('order');
+  const returnedPayment = searchParams.get('payment');
   const [run, setRun] = React.useState<Run | null>(null);
   const [providerCheckout, setProviderCheckout] = React.useState<{ provider: string; checkoutUrl: string; fields?: Record<string, string> } | null>(null);
   const lab = useQuery({
     queryKey: ['payment-lab', org.id],
     queryFn: () => api<{ lab: { id: string; mode: Mode; syntheticOnly: boolean; orderCount: number; eventCount: number; testCodes: string[] } }>('/payment-lab'),
+  });
+  const returnedOrder = useQuery({
+    queryKey: ['payment-lab-order', org.id, returnedOrderId],
+    queryFn: () => api<{ order: { id: string; status: string; amountCents: number; currency: string; createdAt: string; fulfilledAt: string | null } }>(`/payment-lab/orders/${returnedOrderId}`),
+    enabled: Boolean(returnedOrderId),
+    refetchInterval: (query) => query.state.data?.order.status === 'PENDING' ? 2500 : false,
   });
   const execute = useMutation({
     mutationFn: () => api<{ run: Run }>('/payment-lab/run', { method: 'POST', body: { resetFixtures: true } }),
@@ -92,6 +102,13 @@ export default function PaymentSecurityLabPage() {
               </CardContent>
             </Card>
           </div>
+          {returnedOrderId && <Card className="mt-4">
+            <CardHeader><CardTitle>Sandbox payment result</CardTitle><CardDescription>{returnedPayment === 'success' ? 'Returned from the provider checkout; waiting for the verified webhook if still pending.' : 'Returned from provider checkout.'}</CardDescription></CardHeader>
+            <CardContent className="space-y-2 text-sm">
+              <FormError error={returnedOrder.error} />
+              {returnedOrder.data && <><p>Order: <span className="font-mono">{returnedOrder.data.order.id}</span></p><p>Status: <Badge tone={returnedOrder.data.order.status === 'PAID' || returnedOrder.data.order.status === 'FULFILLED' ? 'ok' : returnedOrder.data.order.status === 'PENDING' ? 'warn' : 'danger'}>{returnedOrder.data.order.status}</Badge></p><p>Amount: {(returnedOrder.data.order.amountCents / 100).toFixed(2)} {returnedOrder.data.order.currency}</p></>}
+            </CardContent>
+          </Card>}
           <Card className="mt-4">
             <CardHeader><CardTitle>Provider sandbox integrations</CardTitle><CardDescription>Optional external sandbox checkout. These buttons never use production credentials or charge real money.</CardDescription></CardHeader>
             <CardContent className="space-y-3">
