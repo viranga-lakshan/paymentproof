@@ -77,7 +77,9 @@ export default function DeepScanAccessPage() {
     },
   });
 
-  const approved = requests.data?.items.filter((item) => item.status === 'APPROVED') ?? [];
+  const approved = requests.data?.items.filter(
+    (item) => item.status === 'APPROVED' && Boolean(item.expiresAt) && new Date(item.expiresAt!).getTime() > Date.now(),
+  ) ?? [];
   const runItems = runs.data?.items ?? [];
 
   return (
