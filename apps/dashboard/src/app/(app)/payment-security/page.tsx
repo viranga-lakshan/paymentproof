@@ -103,7 +103,7 @@ export default function PaymentSecurityLabPage() {
                   <details className="mt-2"><summary className="cursor-pointer text-xs text-muted">Synthetic evidence</summary><pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded bg-surface-2 p-2 text-[11px]">{JSON.stringify(result.evidence, null, 2)}</pre></details>
                 </article>)}
               </div>
-              <p className="mt-4 text-xs text-muted">PP-010 (subscription billing) and PP-011 (administrative configuration governance) are intentionally marked skipped until their dedicated fixtures exist. A lab pass is not evidence that a real merchant is secure.</p>
+              <p className="mt-4 text-xs text-muted">PP-010 now runs a synthetic server-side subscription price/interval policy scenario; PP-011 runs a synthetic privileged-configuration governance scenario. These are policy simulations only: they do not call Stripe/PayHere or modify real subscription settings. A lab pass is not evidence that a real merchant is secure.</p>
             </CardContent>
           </Card>}
         </>}
