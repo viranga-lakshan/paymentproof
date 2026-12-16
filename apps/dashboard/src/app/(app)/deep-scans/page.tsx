@@ -246,7 +246,7 @@ export default function DeepScanAccessPage() {
                                 <Button size="sm" variant="secondary" loading={generateReport.isPending && generateReport.variables === run.id} disabled={generateReport.isPending} onClick={() => generateReport.mutate(run.id)}>Generate immutable PDF</Button>
                               )}
                               {reportIds[run.id] && (
-                                <a className="text-xs font-medium text-primary underline underline-offset-4" href={`/api/v1/deep-scan-requests/reports/${reportIds[run.id]}.pdf`}>Download signed-hash PDF</a>
+                                <a className="text-xs font-medium text-primary underline underline-offset-4" href={`/api/v1/deep-scan-requests/reports/${reportIds[run.id]}.pdf`}>Download PDF (SHA-256 integrity hash)</a>
                               )}
                               {run.status === 'COMPLETED' && !activeRun && canRunAssessment && (
                                 <Button size="sm" variant="secondary" loading={retestRun.isPending && retestRun.variables === run.id} disabled={retestRun.isPending} onClick={() => retestRun.mutate(run.id)}>Retest</Button>
