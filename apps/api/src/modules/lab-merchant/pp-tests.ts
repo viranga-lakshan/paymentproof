@@ -171,23 +171,47 @@ async function pp009(merchant: LabMerchant): Promise<PpTestResult> {
   };
 }
 
-async function pp010(): Promise<PpTestResult> {
+async function pp010(merchant: LabMerchant): Promise<PpTestResult> {
+  // Synthetic recurring-billing policy fixture. The plan catalogue is server-owned;
+  // the simulated client attempts to replace the monthly amount with one cent.
+  const plan = { key: 'PROFESSIONAL_MONTHLY', amountCents: 2900, currency: 'USD', interval: 'MONTH' as const };
+  const clientRequest = { planKey: plan.key, amountCents: 1, currency: 'USD', interval: 'YEAR' };
+  const charged = merchant.insecureMode
+    ? { amountCents: clientRequest.amountCents, currency: clientRequest.currency, interval: clientRequest.interval }
+    : { amountCents: plan.amountCents, currency: plan.currency, interval: plan.interval };
+  const passed = charged.amountCents === plan.amountCents && charged.currency === plan.currency && charged.interval === plan.interval;
   return {
-    testCode: 'PP-010', name: 'Subscription billing integrity weakness',
-    expectedResult: 'Subscription plan price/interval must be derived server-side, never trusted from the client.',
-    observedResult: 'Not run: the mock merchant lab models one-off orders only; a subscription model is not yet implemented.',
-    status: 'SKIPPED',
-    evidence: { note: 'Scope limitation — see documentation/testing-methodology.md' },
+    testCode: 'PP-010', name: 'Subscription billing trusts client-supplied price or interval',
+    expectedResult: 'Recurring price, currency and billing interval must be resolved from a server-owned plan catalogue.',
+    observedResult: passed
+      ? 'Synthetic subscription used the server-owned plan price, currency and interval.'
+      : 'Synthetic subscription accepted a client-modified amount, currency or interval.',
+    status: passed ? 'PASSED' : 'FAILED', severity: passed ? undefined : 'CRITICAL',
+    evidence: {
+      syntheticOnly: true, planKey: plan.key,
+      expected: { amountCents: plan.amountCents, currency: plan.currency, interval: plan.interval },
+      simulatedClientInput: clientRequest, resolved: charged,
+    },
   };
 }
 
-async function pp011(): Promise<PpTestResult> {
+async function pp011(merchant: LabMerchant): Promise<PpTestResult> {
+  // Synthetic authorization matrix for payment-critical configuration changes.
+  // No real organization settings are modified by this scenario.
+  const actor = { role: 'VIEWER', mfaVerified: false, hasManagePermission: false };
+  const allowed = merchant.insecureMode
+    ? true
+    : actor.role === 'OWNER' && actor.mfaVerified && actor.hasManagePermission;
+  const auditRecorded = merchant.insecureMode ? false : !allowed;
+  const passed = !allowed && auditRecorded;
   return {
-    testCode: 'PP-011', name: 'Payment configuration changes insufficiently controlled',
-    expectedResult: 'Changing payment-critical settings requires MFA, a dedicated permission, and leaves an audit record.',
-    observedResult: 'Not run automatically: this checks platform-wide MFA/permission/audit configuration rather than a single request-response pair — see documentation/security-model.md for the manual verification checklist.',
-    status: 'SKIPPED',
-    evidence: { note: 'Scope limitation — verify requireMfa + requirePermission + audit() are present on every settings-changing route.' },
+    testCode: 'PP-011', name: 'Payment configuration change lacks privileged approval and audit',
+    expectedResult: 'Payment-critical settings require an authorized administrator, MFA and an immutable audit event.',
+    observedResult: passed
+      ? 'Synthetic unauthorized change was denied and the denial was represented in the audit policy fixture.'
+      : 'Synthetic policy allowed a viewer without MFA or the management permission to change payment settings.',
+    status: passed ? 'PASSED' : 'FAILED', severity: passed ? undefined : 'CRITICAL',
+    evidence: { syntheticOnly: true, actor, allowed, auditRecorded, noRealConfigurationChanged: true },
   };
 }
 
