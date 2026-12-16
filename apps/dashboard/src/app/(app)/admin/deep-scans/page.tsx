@@ -23,7 +23,7 @@ const MODULE_LABELS: Record<string,string> = {
   XSS_REFLECTION_SAFE: 'Safe reflected XSS checks (inert payload only)',
   SSRF_CALLBACK_SAFE: 'SSRF callback verification (external callback only)',
   API_SECURITY: 'Read-only API authentication and IDOR checks (test accounts required)',
-  API_SECURITY: 'API security (not implemented)',
+  DATABASE_METADATA: 'Read-only PostgreSQL metadata review (TLS + operator allowlist)',
   AUTHENTICATION: 'Authentication (not implemented)',
   CONFIGURATION: 'Backend configuration (not implemented)',
   TLS_HEADERS: 'TLS and headers (covered by passive scan)',
