@@ -27,7 +27,7 @@ The module selection UI intentionally disables modules that do not yet have an e
 
 ## Payment-security lab
 
-Payment manipulation scenarios must execute only against synthetic merchant/customer/order records and a mock payment provider or provider-owned sandbox. The built-in mock merchant implementation is separate from real merchants and must never be repurposed to forge provider events against production payment endpoints.
+Payment manipulation scenarios must execute only against synthetic merchant/customer/order records and a mock payment provider or provider-owned sandbox. The built-in mock merchant implementation remains separate from real merchants. Optional Stripe and PayHere adapters create sandbox checkouts only and verify signed provider notifications before settling the matching synthetic lab order. Stripe configuration accepts `sk_test_` keys only; PayHere uses its sandbox checkout URL. These adapters must not be repurposed for production payments.
 
 The payment scenarios to support in the lab are:
 
@@ -52,13 +52,13 @@ A public website URL cannot reveal private database tables, records, database us
 1. A source-code/configuration review supplied by the owner; or
 2. A dedicated, read-only database account with narrowly scoped metadata privileges, provided through a secrets manager and used only in an approved environment.
 
-Any future database connector must use read-only transactions, query only approved metadata, enforce statement timeouts, redact identifiers/secrets, and never export customer rows or execute writes.
+The connector now requires an exact operator allowlist (`DB_METADATA_ALLOWED_HOSTS`), TLS (`sslmode=require` or stronger), and a dedicated read-only PostgreSQL role. It queries PostgreSQL catalogs and selected server settings inside a read-only transaction; it does not export application rows or execute writes. Database hosts must be allow-listed by the PaymentProof operator before an organization can save its encrypted connection string.
 
 ## Professional report expectations
 
 The dashboard's **Export / Print** action opens the browser print workflow; choose **Save as PDF** to produce a PDF. The report view includes the scan score, module summaries, severity, descriptions, remediation guidance and evidence metadata.
 
-A production-grade downloadable PDF job with immutable report snapshots, signed hashes, retention controls and formal retest history is a separate reporting service milestone; browser printing is not represented as that service.
+Deep-scan runs now support stored PDF snapshots with SHA-256 integrity hashes and organization-scoped downloads. This is a hash-integrity check, not a public-key digital signature. Long-term retention policy, object-storage archival and detailed evidence-by-evidence diffing remain separate hardening tasks.
 
 ## Implementation status
 
@@ -69,26 +69,26 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 | Passive XSS / SSRF / database exposure indicators | Implemented as review indicators only |
 | Security headers, CSP, cookies, TLS and DNS | Implemented |
 | Bounded SQL injection indicator checks | Implemented behind manual approval and persisted database-backed queue |
-| Active API auth/authz and IDOR | Not implemented; synthetic policy simulator only; live integration requires owner-provided test identities, endpoints and synthetic data |
-| Active SSRF callback verification | Not implemented; requires a deployed operator-controlled callback receiver, per-assessment tokens and explicit approval |
+| Active API auth/authz and IDOR | Implemented as three bounded read-only GET checks; requires owner-provided two-tenant test tokens and synthetic resource paths; no writes or redirects |
+| Active SSRF callback verification | Implemented for eligible public GET URL-like parameters; requires configured public HTTPS callback base URL and explicit module approval; private/internal targets are blocked |
 | Reflected XSS verification | Implemented as bounded inert reflected-input / raw HTML-context indicator; no JavaScript execution |
-| Database metadata connector | Not implemented; requires owner-provided read-only metadata credentials and secret-manager delivery |
-| Payment business-logic testing | Synthetic PP-001…PP-012 catalogue; PP-010 and PP-011 now run deterministic policy simulations, not live subscription/configuration integration |
+| Database metadata connector | Implemented for PostgreSQL catalogs/settings only; TLS required, host must be operator-allowlisted, credential encrypted at rest; dedicated read-only role required |
+| Payment business-logic testing | Synthetic PP-001…PP-012 catalogue; PP-010/011 are policy simulations, separate from live recurring billing/configuration workflows |
 | Mock payment processing concurrency | Secure mock path uses a single database transaction, atomic PENDING-to-PAID update, unique event id and unique merchant transaction constraints | Applies only to synthetic PaymentProof lab records; not a real provider adapter |
-| Webhook signature/replay and fulfilment tests | Must remain in mock/provider sandbox |
+| Stripe / PayHere | Sandbox checkout creation and signature-verified webhook adapters implemented; requires test credentials and public webhook configuration; production keys are rejected/not supported |\n| Webhook signature/replay and fulfilment tests | Synthetic lab plus provider sandbox settlement; no production payment processing |
 | Browser print-to-PDF | Implemented |
 | Managed PDF generation, signed immutable snapshots | Not implemented; browser print remains the only PDF export path |\n| Deep-scan retest lineage | Basic retest queueing and parent-run history implemented; automated finding-delta comparison and retest PDF are outstanding |
 
 Never report an unimplemented module as passed. Reports must distinguish **observed**, **suspected**, **not tested**, and **not applicable**.
 
 
-The organization dashboard now exposes approved deep-assessment requests, allows a member with the scan-create permission to enqueue separately approved SQL injection and/or safe reflected-input modules, polls queued/running jobs, and displays stored findings and evidence metadata. Completed runs can be retested while the original authorization remains active; each retest stores a parent-run reference so the history can be traced. A normalized before/after finding-delta view is not yet implemented. The client dashboard still cannot submit arbitrary URLs or change the approved scope.
+The organization dashboard exposes approved deep-assessment requests, enqueues separately approved SQL injection, inert reflected-input and SSRF callback modules, and displays callback observations and stored findings. API auth/IDOR and database metadata checks run through separate owner-credential workflows. Completed queued runs can be retested while the original authorization remains active; each retest stores a parent-run reference and a finding-code delta. PDF snapshots are stored with SHA-256 hashes. The client dashboard cannot submit arbitrary URLs or change the approved scope.
 
 ## Deep-scan job execution
 
-Authorized SQL-injection assessments are persisted as `QUEUED` jobs in PostgreSQL rather than launched as fire-and-forget request callbacks. The API worker claims jobs with `FOR UPDATE SKIP LOCKED`, a renewable lease and a fencing token, so multiple API instances can share the queue and an expired lease can be reclaimed after a worker crash. The worker re-checks that the request remains approved, unexpired and explicitly includes the selected `SQL_INJECTION_SAFE` and/or `XSS_REFLECTION_SAFE` module immediately before executing. A partial unique index permits only one queued/running job per authorization request. This is a lightweight database-backed queue; it is not BullMQ/Redis and does not yet provide a separate horizontally scaled worker deployment or operator retry controls.
+Authorized SQL-injection, safe reflected-input and SSRF callback assessments are persisted as `QUEUED` jobs in PostgreSQL rather than launched as fire-and-forget request callbacks. The API worker claims jobs with `FOR UPDATE SKIP LOCKED`, a renewable lease and a fencing token, so multiple API instances can share the queue and an expired lease can be reclaimed after a worker crash. The worker re-checks that the request remains approved, unexpired and explicitly includes each selected `SQL_INJECTION_SAFE`, `XSS_REFLECTION_SAFE` and/or `SSRF_CALLBACK_SAFE` module immediately before executing. A partial unique index permits only one queued/running job per authorization request. This is a lightweight database-backed queue; it is not BullMQ/Redis and does not yet provide a separate horizontally scaled worker deployment or operator retry controls.
 
-## Synthetic Payment Security Lab (implemented)
+## Synthetic Payment Security Lab and provider sandbox adapters (implemented)
 
 The authenticated dashboard route `/payment-security` calls the organization-scoped `/api/v1/payment-lab` API. The backend provisions a synthetic `LOCAL_LAB` target under a reserved `.localhost` name and a mock merchant; it does not make network requests to that hostname. New lab merchants start in **SECURE** mode. Switching to Vulnerable Demo, resetting fixtures, and changing the mode require the `labmerchant.manage` permission and MFA. Running scenarios requires `labmerchant.view`.
 
@@ -106,7 +106,7 @@ The authenticated dashboard route `/api-security` calls `/api/v1/api-security-la
 
 The Secure policy should pass the defined expected outcomes. Vulnerable Demo intentionally allows requests to demonstrate the impact of missing authentication and authorization checks. The run is audit logged.
 
-**Important limitation:** this is a policy simulator, not an active scanner for customer APIs. It does not accept credentials, call supplied endpoints, or inspect a real application's authorization logic. A separate authorized integration is required for real API testing, using owner-provided least-privilege test identities, explicitly approved endpoints, synthetic records, strict request budgets and no destructive operations.
+**Important limitation:** this is a policy simulator, not an active scanner for customer APIs. It does not accept credentials, call supplied endpoints, or inspect a real application's authorization logic. The live read-only integration now sends exactly three same-origin GET requests: unauthenticated access, owner access to its own synthetic record, and a second-tenant token requesting the first tenant's explicitly supplied synthetic resource path. Credentials are accepted only for the current request, are never persisted or included in audit metadata, and redirects are disabled. It does not enumerate endpoints, send writes, or assess arbitrary routes.
 
 ## Administrator-managed website intake
 
