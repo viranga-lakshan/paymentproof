@@ -9,6 +9,8 @@ import { tenant } from '../../lib/context';
 import { forbidden, notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
+import { runSafeSqlInjectionAssessment } from './sql-injection';
+import { logger } from '../../lib/logger';
 
 export const deepScanRequestsRouter = Router();
 const modules = ['SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL'] as const;
@@ -88,6 +90,63 @@ deepScanRequestsRouter.get('/', requireAuth(), requireOrg, requirePermission('pu
   );
   res.json({ items: rows });
 });
+
+
+deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const owned = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    'SELECT "id" FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1', req.params.id, org.id,
+  );
+  if (!owned[0]) throw notFound('Deep scan request');
+  const runs = await prisma.$queryRawUnsafe<Array<Record<string, unknown>>>(
+    'SELECT "id","status","results","error","startedAt","completedAt" FROM "DeepScanRun" WHERE "requestId"=$1::uuid AND "organizationId"=$2::uuid ORDER BY "startedAt" DESC LIMIT 50',
+    req.params.id, org.id,
+  );
+  res.json({ items: runs });
+});
+
+deepScanRequestsRouter.post('/:id/run', requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
+  const { user, org } = tenant(req);
+  const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1', req.params.id, org.id,
+  );
+  const request = requests[0];
+  if (!request) throw notFound('Deep scan request');
+  if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
+    throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'This request is not approved or its access window has expired');
+  }
+  if (!request.approvedModules?.includes('SQL_INJECTION_SAFE')) {
+    throw unprocessable('MODULE_NOT_APPROVED', 'SQL injection testing was not included in the approved modules');
+  }
+  const id = randomUUID();
+  await prisma.$executeRawUnsafe(
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status") VALUES ($1::uuid,$2::uuid,$3::uuid,\'RUNNING\')',
+    id, request.id, org.id,
+  );
+  await audit(req, { action: 'deepscan.run.started', entityType: 'DeepScanRun', entityId: id, metadata: { requestId: request.id, websiteHost: request.websiteHost } });
+  runDeepScanInBackground(id, request.id, org.id, request.websiteUrl, request.approvedScope ?? [request.websiteHost]).catch((error) => {
+    logger.error({ err: error, runId: id }, 'deep scan execution failed');
+  });
+  res.status(202).json({ run: { id, status: 'RUNNING' } });
+});
+
+async function runDeepScanInBackground(runId: string, requestId: string, organizationId: string, websiteUrl: string, approvedScope: string[]) {
+  try {
+    const results = await runSafeSqlInjectionAssessment(websiteUrl, approvedScope);
+    await prisma.$executeRawUnsafe(
+      'UPDATE "DeepScanRun" SET "status"=\'COMPLETED\',"results"=$1::jsonb,"completedAt"=$2 WHERE "id"=$3::uuid',
+      JSON.stringify(results), new Date(), runId,
+    );
+    await audit(null, { action: 'deepscan.run.completed', entityType: 'DeepScanRun', entityId: runId, organizationId, metadata: { requestId, testedParameters: results.testedParameters, findingCount: results.findings.length } });
+  } catch (error) {
+    const message = error instanceof Error ? error.message.slice(0, 500) : 'Deep scan failed';
+    await prisma.$executeRawUnsafe(
+      'UPDATE "DeepScanRun" SET "status"=\'FAILED\',"error"=$1,"completedAt"=$2 WHERE "id"=$3::uuid',
+      message, new Date(), runId,
+    );
+    await audit(null, { action: 'deepscan.run.failed', entityType: 'DeepScanRun', entityId: runId, organizationId, metadata: { requestId, reason: message } });
+  }
+}
 
 deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async (_req, res) => {
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
