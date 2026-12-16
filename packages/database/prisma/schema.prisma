@@ -200,6 +200,7 @@ model User {
   publicScans       PublicScan[]
   deepScanRequestsRequested DeepScanRequest[] @relation("DeepScanRequestRequester")
   deepScanRequestsApproved DeepScanRequest[] @relation("DeepScanRequestApprover")
+  deepScanReportsGenerated DeepScanReport[]
 }
 
 model Session {
@@ -247,6 +248,7 @@ model Organization {
   deepScanRequests DeepScanRequest[]
   deepScanRuns DeepScanRun[]
   ssrfCallbackTokens SsrfCallbackToken[]
+  deepScanReports DeepScanReport[]
   labMerchants   LabMerchant[]
 }
 
@@ -855,6 +857,7 @@ model DeepScanRun {
   organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   retestOf     DeepScanRun?    @relation("DeepScanRunRetests", fields: [retestOfRunId], references: [id], onDelete: SetNull)
   retests      DeepScanRun[]   @relation("DeepScanRunRetests")
+  reports      DeepScanReport[]
 
   @@index([organizationId, startedAt])
   @@index([requestId, startedAt])
@@ -880,4 +883,23 @@ model SsrfCallbackToken {
 
   @@index([organizationId, createdAt])
   @@index([requestId, expiresAt])
+}
+
+
+model DeepScanReport {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  runId          String   @db.Uuid
+  generatedById  String   @db.Uuid
+  sha256         String   @db.VarChar(64)
+  contentBytes   Bytes
+  snapshot       Json
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  run          DeepScanRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+  generatedBy  User         @relation(fields: [generatedById], references: [id])
+
+  @@index([organizationId, createdAt])
+  @@index([runId, createdAt])
 }
