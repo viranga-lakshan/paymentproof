@@ -27,13 +27,13 @@ const schema = z.object({
     .default('localhost,127.0.0.1')
     .transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
   VERIFICATION_VALIDITY_DAYS: z.coerce.number().int().min(1).max(365).default(90),
-  SSRF_CALLBACK_BASE_URL: z.string().url().optional(),
+  SSRF_CALLBACK_BASE_URL: z.preprocess((v) => v === '' ? undefined : v, z.string().url().optional()),
   DB_METADATA_ALLOWED_HOSTS: z.string().default('').transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
-  STRIPE_SECRET_KEY: z.string().startsWith('sk_test_').optional(),
-  STRIPE_WEBHOOK_SECRET: z.string().min(16).optional(),
-  PAYHERE_MERCHANT_ID: z.string().min(1).optional(),
-  PAYHERE_MERCHANT_SECRET: z.string().min(1).optional(),
-  PAYHERE_NOTIFY_URL: z.string().url().optional(),
+  STRIPE_SECRET_KEY: z.preprocess((v) => v === '' ? undefined : v, z.string().startsWith('sk_test_').optional()),
+  STRIPE_WEBHOOK_SECRET: z.preprocess((v) => v === '' ? undefined : v, z.string().min(16).optional()),
+  PAYHERE_MERCHANT_ID: z.preprocess((v) => v === '' ? undefined : v, z.string().min(1).optional()),
+  PAYHERE_MERCHANT_SECRET: z.preprocess((v) => v === '' ? undefined : v, z.string().min(1).optional()),
+  PAYHERE_NOTIFY_URL: z.preprocess((v) => v === '' ? undefined : v, z.string().url().optional()),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
