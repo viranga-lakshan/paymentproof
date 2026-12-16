@@ -69,15 +69,15 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 | Passive XSS / SSRF / database exposure indicators | Implemented as review indicators only |
 | Security headers, CSP, cookies, TLS and DNS | Implemented |
 | Bounded SQL injection indicator checks | Implemented behind manual approval and persisted database-backed queue |
-| Active API auth/authz and IDOR | Not implemented; requires owner-provided test identities and synthetic data |
-| Active SSRF callback verification | Not implemented; requires an operator-controlled callback service and explicit approval |
+| Active API auth/authz and IDOR | Not implemented; synthetic policy simulator only; live integration requires owner-provided test identities, endpoints and synthetic data |
+| Active SSRF callback verification | Not implemented; requires a deployed operator-controlled callback receiver, per-assessment tokens and explicit approval |
 | Reflected XSS verification | Implemented as bounded inert reflected-input / raw HTML-context indicator; no JavaScript execution |
-| Database metadata connector | Not implemented; requires owner-provided read-only access |
-| Payment business-logic testing | Existing mock-lab foundation; keep all scenarios synthetic |
+| Database metadata connector | Not implemented; requires owner-provided read-only metadata credentials and secret-manager delivery |
+| Payment business-logic testing | Synthetic PP-001…PP-012 catalogue; PP-010 and PP-011 now run deterministic policy simulations, not live subscription/configuration integration |
 | Mock payment processing concurrency | Secure mock path uses a single database transaction, atomic PENDING-to-PAID update, unique event id and unique merchant transaction constraints | Applies only to synthetic PaymentProof lab records; not a real provider adapter |
 | Webhook signature/replay and fulfilment tests | Must remain in mock/provider sandbox |
 | Browser print-to-PDF | Implemented |
-| Managed PDF generation, signed immutable snapshots and retest workflow | Not implemented |
+| Managed PDF generation, signed immutable snapshots and retest workflow | Not implemented; browser print remains the only PDF export path |
 
 Never report an unimplemented module as passed. Reports must distinguish **observed**, **suspected**, **not tested**, and **not applicable**.
 
@@ -92,7 +92,7 @@ Authorized SQL-injection assessments are persisted as `QUEUED` jobs in PostgreSQ
 
 The authenticated dashboard route `/payment-security` calls the organization-scoped `/api/v1/payment-lab` API. The backend provisions a synthetic `LOCAL_LAB` target under a reserved `.localhost` name and a mock merchant; it does not make network requests to that hostname. New lab merchants start in **SECURE** mode. Switching to Vulnerable Demo, resetting fixtures, and changing the mode require the `labmerchant.manage` permission and MFA. Running scenarios requires `labmerchant.view`.
 
-The run endpoint executes PP-001…PP-012 against synthetic records only. PP-010 (subscription billing) and PP-011 (administrative configuration governance) remain explicitly skipped because their dedicated fixtures are not implemented. The API returns scenario evidence and records a redacted audit summary.
+The run endpoint executes PP-001…PP-012 against synthetic records only. PP-010 simulates server-owned recurring plan pricing against a client-tampered amount/currency/interval. PP-011 simulates an unauthorized viewer attempting a payment-critical configuration change without MFA or the management permission. Both are deterministic policy simulations; neither creates a real recurring subscription nor changes live platform settings. The API returns scenario evidence and records a redacted audit summary.
 
 ## Synthetic API Authentication / IDOR Lab (implemented)
 
