@@ -134,7 +134,7 @@ deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requir
   // requests and across multiple API instances.
   const id = randomUUID();
   const queued = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
-    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status") VALUES ($1::uuid,$2::uuid,$3::uuid,\\'QUEUED\\') ON CONFLICT DO NOTHING RETURNING "id"',
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status") VALUES ($1::uuid,$2::uuid,$3::uuid,\'QUEUED\') ON CONFLICT DO NOTHING RETURNING "id"',
     id, request.id, org.id,
   );
   if (!queued[0]) {
