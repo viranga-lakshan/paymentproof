@@ -50,9 +50,17 @@ A reliable authentication/authorization assessment needs owner-supplied, least-p
 A public website URL cannot reveal private database tables, records, database users, grants, network rules or server-side source code. These require one of:
 
 1. A source-code/configuration review supplied by the owner; or
-2. A dedicated, read-only database account with narrowly scoped metadata privileges, provided through a secrets manager and used only in an approved environment.
+2. A dedicated, read-only PostgreSQL account with narrowly scoped metadata privileges, submitted through the approved connector UI and encrypted at rest.
 
-The connector now requires an exact operator allowlist (`DB_METADATA_ALLOWED_HOSTS`), TLS (`sslmode=require` or stronger), and a dedicated read-only PostgreSQL role. It queries PostgreSQL catalogs and selected server settings inside a read-only transaction; it does not export application rows or execute writes. Database hosts must be allow-listed by the PaymentProof operator before an organization can save its encrypted connection string.
+The connector now requires an exact host-and-port operator allowlist (`DB_METADATA_ALLOWED_HOSTS`, for example `db.example.com:5432`), TLS (`sslmode=require` or stronger), and a dedicated least-privilege PostgreSQL login role. The connection string is encrypted at rest with the platform data-encryption key. It queries PostgreSQL catalogs and selected server settings inside a read-only transaction with a statement timeout; it does not export application rows or execute writes. Database hosts must be allow-listed by the PaymentProof operator before an organization can save its encrypted connection string.
+
+## Operational configuration for external modules
+
+- **SSRF callback:** Set `SSRF_CALLBACK_BASE_URL` to the public HTTPS base path of this deployment, ending in `/api/v1/ssrf-callback`. The receiver stores only callback count and limited request metadata. The callback module sends only this external URL to eligible GET parameters; it never probes internal/private addresses.
+- **Database metadata:** Add exact `hostname:port` entries to `DB_METADATA_ALLOWED_HOSTS`. Organizations must supply a dedicated least-privilege PostgreSQL connection string with `sslmode=require` or stronger. The connector rejects unapproved host/port pairs and elevated login roles.
+- **Stripe sandbox:** Set `STRIPE_SECRET_KEY` to an `sk_test_` key and `STRIPE_WEBHOOK_SECRET` to the signing secret for `/api/v1/payment-lab/webhooks/stripe`.
+- **PayHere sandbox:** Set sandbox merchant ID/secret and a public HTTPS `PAYHERE_NOTIFY_URL` ending in `/api/v1/payment-lab/webhooks/payhere`. Checkout creation always uses the PayHere sandbox host.
+- **Live API authorization:** The owner must provide two least-privilege staging bearer tokens and exact synthetic resource paths. Tokens are used for three read-only GET checks, not persisted, and not included in audit metadata.
 
 ## Professional report expectations
 
