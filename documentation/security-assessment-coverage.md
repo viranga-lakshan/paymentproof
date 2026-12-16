@@ -66,7 +66,7 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 | Public API route inventory | Implemented as discovery only |
 | Passive XSS / SSRF / database exposure indicators | Implemented as review indicators only |
 | Security headers, CSP, cookies, TLS and DNS | Implemented |
-| Bounded SQL injection indicator checks | Implemented behind manual approval |
+| Bounded SQL injection indicator checks | Implemented behind manual approval and persisted database-backed queue |
 | Active API auth/authz and IDOR | Not implemented; requires owner-provided test identities and synthetic data |
 | Active SSRF callback verification | Not implemented; requires an operator-controlled callback service and explicit approval |
 | Reflected XSS verification | Not implemented; requires safe staging fixtures and non-executing verification |
@@ -79,6 +79,10 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 
 Never report an unimplemented module as passed. Reports must distinguish **observed**, **suspected**, **not tested**, and **not applicable**.
 
+
+## Deep-scan job execution
+
+Authorized SQL-injection assessments are persisted as `QUEUED` jobs in PostgreSQL rather than launched as fire-and-forget request callbacks. The API worker claims jobs with `FOR UPDATE SKIP LOCKED`, a renewable lease and a fencing token, so multiple API instances can share the queue and an expired lease can be reclaimed after a worker crash. The worker re-checks that the request remains approved, unexpired and explicitly includes `SQL_INJECTION_SAFE` immediately before executing. A partial unique index permits only one queued/running job per authorization request. This is a lightweight database-backed queue; it is not BullMQ/Redis and does not yet provide a separate horizontally scaled worker deployment or operator retry controls.
 
 ## Synthetic Payment Security Lab (implemented)
 
