@@ -71,7 +71,7 @@ function DatabaseMetadataPanel({ requestId, retestOfRunId }: { requestId: string
   });
   const run = useMutation({
     mutationFn: () => api<{ run: { results: NonNullable<typeof result> } }>(`/deep-scan-requests/${requestId}/database-metadata-review`, { method: 'POST', body: { retestOfRunId } }),
-    onSuccess: async (response) => { setResult(response.run.results); setOwnerBearerToken(''); setOtherTenantBearerToken(''); await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] }); },
+    onSuccess: async (response) => { setResult(response.run.results); await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] }); },
   });
   return (
     <div className="space-y-3 rounded-lg border border-border p-3">
@@ -101,7 +101,7 @@ function ApiAuthzTestPanel({ requestId, retestOfRunId }: { requestId: string; re
       method: 'POST',
       body: { unauthenticatedPath, ownerResourcePath, crossTenantResourcePath, ownerBearerToken, otherTenantBearerToken, retestOfRunId },
     }),
-    onSuccess: async (response) => { setResult(response.run.results); await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] }); },
+    onSuccess: async (response) => { setResult(response.run.results); setOwnerBearerToken(''); setOtherTenantBearerToken(''); await qc.invalidateQueries({ queryKey: ['deep-scan-runs'] }); },
   });
   return (
     <div className="space-y-3 rounded-lg border border-border p-3">
