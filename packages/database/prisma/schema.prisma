@@ -845,6 +845,7 @@ model DeepScanRun {
   error          String?
   startedAt      DateTime @default(now()) @db.Timestamptz(3)
   leaseExpiresAt DateTime? @db.Timestamptz(3)
+  leaseToken     String?   @db.Uuid
   completedAt    DateTime? @db.Timestamptz(3)
 
   request      DeepScanRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
