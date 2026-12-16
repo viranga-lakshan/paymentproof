@@ -60,7 +60,7 @@ function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
   return 'accent';
 }
 
-function DatabaseMetadataPanel({ requestId }: { requestId: string }) {
+function DatabaseMetadataPanel({ requestId, retestOfRunId }: { requestId: string; retestOfRunId?: string }) {
   const [connectionString, setConnectionString] = React.useState('');
   const [saved, setSaved] = React.useState(false);
   const [result, setResult] = React.useState<{ summary: string; findings: Array<{ code: string; title: string; severity: string; description: string; recommendation: string }> } | null>(null);
@@ -69,7 +69,7 @@ function DatabaseMetadataPanel({ requestId }: { requestId: string }) {
     onSuccess: () => { setConnectionString(''); setSaved(true); },
   });
   const run = useMutation({
-    mutationFn: () => api<{ run: { results: NonNullable<typeof result> } }>(`/deep-scan-requests/${requestId}/database-metadata-review`, { method: 'POST', body: {} }),
+    mutationFn: () => api<{ run: { results: NonNullable<typeof result> } }>(`/deep-scan-requests/${requestId}/database-metadata-review`, { method: 'POST', body: { retestOfRunId } }),
     onSuccess: (response) => setResult(response.run.results),
   });
   return (
@@ -78,7 +78,7 @@ function DatabaseMetadataPanel({ requestId }: { requestId: string }) {
       <label className="block text-xs">Read-only PostgreSQL connection string<input type="password" autoComplete="off" className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" placeholder="postgresql://readonly:***@db.example.com:5432/app?sslmode=require" value={connectionString} onChange={(e)=>setConnectionString(e.target.value)} /></label>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" onClick={()=>save.mutate()} loading={save.isPending} disabled={!connectionString.startsWith('postgres')}>Encrypt and save connector</Button>
-        <Button size="sm" onClick={()=>run.mutate()} loading={run.isPending} disabled={run.isPending}>Run metadata review</Button>
+        <Button size="sm" onClick={()=>run.mutate()} loading={run.isPending} disabled={run.isPending}>{retestOfRunId ? 'Retest latest database review' : 'Run metadata review'}</Button>
       </div>
       <FormError error={save.error ?? run.error} />
       {saved && <p className="text-xs text-muted">Connector saved encrypted at rest. The connection string was cleared from this form.</p>}
@@ -87,7 +87,7 @@ function DatabaseMetadataPanel({ requestId }: { requestId: string }) {
   );
 }
 
-function ApiAuthzTestPanel({ requestId }: { requestId: string }) {
+function ApiAuthzTestPanel({ requestId, retestOfRunId }: { requestId: string; retestOfRunId?: string }) {
   const [unauthenticatedPath, setUnauthenticatedPath] = React.useState('/api/me');
   const [ownerResourcePath, setOwnerResourcePath] = React.useState('');
   const [crossTenantResourcePath, setCrossTenantResourcePath] = React.useState('');
@@ -97,7 +97,7 @@ function ApiAuthzTestPanel({ requestId }: { requestId: string }) {
   const run = useMutation({
     mutationFn: () => api<{ run: { results: NonNullable<typeof result>['results'] } }>(`/deep-scan-requests/${requestId}/api-authz-test`, {
       method: 'POST',
-      body: { unauthenticatedPath, ownerResourcePath, crossTenantResourcePath, ownerBearerToken, otherTenantBearerToken },
+      body: { unauthenticatedPath, ownerResourcePath, crossTenantResourcePath, ownerBearerToken, otherTenantBearerToken, retestOfRunId },
     }),
     onSuccess: (response) => setResult(response.run.results),
   });
@@ -111,7 +111,7 @@ function ApiAuthzTestPanel({ requestId }: { requestId: string }) {
         <label className="text-xs">Tenant A test bearer token<input type="password" autoComplete="off" className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" value={ownerBearerToken} onChange={(e)=>setOwnerBearerToken(e.target.value)} /></label>
         <label className="text-xs">Tenant B test bearer token<input type="password" autoComplete="off" className="mt-1 h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" value={otherTenantBearerToken} onChange={(e)=>setOtherTenantBearerToken(e.target.value)} /></label>
       </div>
-      <Button size="sm" onClick={()=>run.mutate()} loading={run.isPending} disabled={!ownerResourcePath.startsWith('/') || !crossTenantResourcePath.startsWith('/') || !ownerBearerToken || !otherTenantBearerToken}>Run three read-only GET checks</Button>
+      <Button size="sm" onClick={()=>run.mutate()} loading={run.isPending} disabled={!ownerResourcePath.startsWith('/') || !crossTenantResourcePath.startsWith('/') || !ownerBearerToken || !otherTenantBearerToken}>{retestOfRunId ? 'Retest latest API assessment' : 'Run three read-only GET checks'}</Button>
       <FormError error={run.error} />
       {result && <div className="space-y-2 text-xs"><p>{result.summary}</p><p className="text-muted">{result.scopeNote}</p>{result.findings.map((finding)=><div key={finding.code} className="rounded bg-surface-2 p-2"><strong>{finding.severity} · {finding.title}</strong><p className="mt-1">{finding.description}</p></div>)}</div>}
     </div>
@@ -208,8 +208,8 @@ export default function DeepScanAccessPage() {
                   <div className="flex flex-wrap gap-2">
                     {modules.map((module) => <Badge key={module}>{module.replaceAll('_', ' ')}</Badge>)}
                   </div>
-                  {modules.includes('API_SECURITY') && <ApiAuthzTestPanel requestId={item.id} />}
-                  {modules.includes('DATABASE_METADATA') && <DatabaseMetadataPanel requestId={item.id} />}
+                  {modules.includes('API_SECURITY') && <ApiAuthzTestPanel requestId={item.id} retestOfRunId={itemRuns[0]?.id} />}
+                  {modules.includes('DATABASE_METADATA') && <DatabaseMetadataPanel requestId={item.id} retestOfRunId={itemRuns[0]?.id} />}
                   {canRunAssessment ? (
                     <div className="flex flex-wrap items-center gap-3">
                       <Button
