@@ -182,7 +182,7 @@ export const auditListQuerySchema = paginationSchema.extend({
 // No ownership verification: passive-only inspection of any public URL.
 
 export const createPublicScanSchema = z.object({
-  url: httpUrlSchema,
+  requestId: z.uuid(),
   maxPages: z.number().int().min(1).max(30).optional(),
   maxDepth: z.number().int().min(0).max(4).optional(),
 });
