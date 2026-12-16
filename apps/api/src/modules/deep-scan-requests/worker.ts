@@ -1,9 +1,11 @@
 import { prisma } from '@paymentproof/database';
 import { randomUUID } from 'node:crypto';
 import { audit } from '../../lib/audit';
+import { config } from '../../config/env';
 import { logger } from '../../lib/logger';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
+import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
 
 type ClaimedJob = { id: string; requestId: string; organizationId: string; leaseToken: string };
 type ApprovedRequest = {
@@ -84,18 +86,25 @@ export function startDeepScanWorker(): () => Promise<void> {
           request.status !== 'APPROVED' ||
           !request.expiresAt ||
           request.expiresAt <= new Date() ||
-          !request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE'].includes(module))
+          !request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE'].includes(module))
         ) {
           throw new Error('The authorization approval is missing, expired, revoked, or does not include a supported active verification module');
         }
 
         const approvedScope = request.approvedScope ?? [request.websiteHost];
-        const moduleResults: Array<Awaited<ReturnType<typeof runSafeSqlInjectionAssessment>> | Awaited<ReturnType<typeof runSafeReflectedXssAssessment>>> = [];
+        const moduleResults: Array<Awaited<ReturnType<typeof runSafeSqlInjectionAssessment>> | Awaited<ReturnType<typeof runSafeReflectedXssAssessment>> | Awaited<ReturnType<typeof runSafeSsrfCallbackAssessment>>> = [];
         if (request.approvedModules.includes('SQL_INJECTION_SAFE')) {
           moduleResults.push(await runSafeSqlInjectionAssessment(request.websiteUrl, approvedScope));
         }
         if (request.approvedModules.includes('XSS_REFLECTION_SAFE')) {
           moduleResults.push(await runSafeReflectedXssAssessment(request.websiteUrl, approvedScope));
+        }
+        if (request.approvedModules.includes('SSRF_CALLBACK_SAFE')) {
+          const callbackBaseUrl = config().SSRF_CALLBACK_BASE_URL;
+          if (!callbackBaseUrl) throw new Error('SSRF_CALLBACK_BASE_URL is not configured; the approved SSRF callback module cannot run');
+          moduleResults.push(await runSafeSsrfCallbackAssessment(
+            request.websiteUrl, approvedScope, callbackBaseUrl, job.organizationId, job.requestId,
+          ));
         }
         const results = {
           module: 'deep_security_assessment',
@@ -104,6 +113,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           testedParameters: moduleResults.reduce((sum, result) => sum + result.testedParameters, 0),
           requestsSent: moduleResults.reduce((sum, result) => sum + result.requestsSent, 0),
           tested: moduleResults.flatMap((result) => result.tested),
+          callbackIds: moduleResults.flatMap((result) => 'callbackId' in result ? [result.callbackId] : []),
           findings: moduleResults.flatMap((result) => result.findings),
         };
         const completed = await prisma.$executeRawUnsafe(
