@@ -45,24 +45,24 @@ export async function runDatabaseMetadataReview(connectionString: string) {
       );
       return { identity: identity[0] ?? null, roles, rls, extensions, settings };
     }, { timeout: 15000 });
-    const findings: Array<{ code: string; severity: 'HIGH' | 'MEDIUM' | 'LOW'; title: string; description: string; recommendation: string }> = [];
+    const findings: Array<{ code: string; severity: 'HIGH' | 'MEDIUM' | 'LOW'; title: string; description: string; recommendation: string; confidence: 'HIGH' | 'MEDIUM' | 'LOW'; evidence: Record<string, string | number | boolean> }> = [];
     const currentRole = result.roles.find((role) => role.rolname === result.identity?.username);
     if (!currentRole) throw new Error('Could not verify the configured database role');
     if (currentRole.rolsuper || currentRole.rolcreatedb || currentRole.rolcreaterole || currentRole.rolreplication || currentRole.rolbypassrls) {
       throw new Error('Database connector role has elevated privileges; use a dedicated least-privilege read-only role');
     }
     for (const role of result.roles) {
-      if (role.rolsuper) findings.push({ code: 'DB_LOGIN_SUPERUSER', severity: 'HIGH', title: 'Login role has superuser privileges', description: `Login role "${role.rolname}" has PostgreSQL superuser privileges.`, recommendation: 'Use a dedicated least-privilege application role; reserve superuser for controlled administration.' });
-      if (role.rolcreatedb || role.rolcreaterole || role.rolreplication || role.rolbypassrls) findings.push({ code: 'DB_LOGIN_ELEVATED_PRIVILEGE', severity: 'MEDIUM', title: 'Login role has elevated database privileges', description: `Login role "${role.rolname}" has database administration or row-security bypass privileges.`, recommendation: 'Remove unnecessary CREATEDB, CREATEROLE, REPLICATION and BYPASSRLS privileges.' });
+      if (role.rolsuper) findings.push({ code: 'DB_LOGIN_SUPERUSER', severity: 'HIGH', title: 'Login role has superuser privileges', description: `Login role "${role.rolname}" has PostgreSQL superuser privileges.`, recommendation: 'Use a dedicated least-privilege application role; reserve superuser for controlled administration.', confidence: 'HIGH', evidence: { role: role.rolname, superuser: role.rolsuper } });
+      if (role.rolcreatedb || role.rolcreaterole || role.rolreplication || role.rolbypassrls) findings.push({ code: 'DB_LOGIN_ELEVATED_PRIVILEGE', severity: 'MEDIUM', title: 'Login role has elevated database privileges', description: `Login role "${role.rolname}" has database administration or row-security bypass privileges.`, recommendation: 'Remove unnecessary CREATEDB, CREATEROLE, REPLICATION and BYPASSRLS privileges.', confidence: 'HIGH', evidence: { role: role.rolname, createdb: role.rolcreatedb, createrole: role.rolcreaterole, replication: role.rolreplication, bypassRls: role.rolbypassrls } });
     }
     for (const table of result.rls) {
       if (!table.rowsecurity && !['public'].includes(table.schemaname)) continue;
-      if (!table.rowsecurity) findings.push({ code: 'DB_TABLE_RLS_DISABLED', severity: 'LOW', title: 'Row-level security is not enabled on a table', description: `Table "${table.schemaname}.${table.tablename}" does not have row-level security enabled. This is only a review indicator; RLS is not required for every table.`, recommendation: 'For tables that store tenant-separated data, consider RLS policies and verify them with the application role.' });
+      if (!table.rowsecurity) findings.push({ code: 'DB_TABLE_RLS_DISABLED', severity: 'LOW', title: 'Row-level security is not enabled on a table', description: `Table "${table.schemaname}.${table.tablename}" does not have row-level security enabled. This is only a review indicator; RLS is not required for every table.`, recommendation: 'For tables that store tenant-separated data, consider RLS policies and verify them with the application role.', confidence: 'LOW', evidence: { schema: table.schemaname, table: table.tablename, rowSecurity: table.rowsecurity } });
     }
     const ssl = result.settings.find((item) => item.name === 'ssl');
-    if (ssl?.setting === 'off') findings.push({ code: 'DB_SSL_DISABLED', severity: 'HIGH', title: 'PostgreSQL server SSL is disabled', description: 'The server reports ssl=off.', recommendation: 'Enable TLS on PostgreSQL and require encrypted client connections.' });
+    if (ssl?.setting === 'off') findings.push({ code: 'DB_SSL_DISABLED', severity: 'HIGH', title: 'PostgreSQL server SSL is disabled', description: 'The server reports ssl=off.', recommendation: 'Enable TLS on PostgreSQL and require encrypted client connections.', confidence: 'HIGH', evidence: { ssl: ssl.setting } });
     const password = result.settings.find((item) => item.name === 'password_encryption');
-    if (password?.setting && password.setting !== 'scram-sha-256') findings.push({ code: 'DB_PASSWORD_ENCRYPTION_WEAK', severity: 'MEDIUM', title: 'Password encryption setting is not SCRAM-SHA-256', description: `password_encryption is set to "${password.setting}".`, recommendation: 'Prefer scram-sha-256 for newly set PostgreSQL passwords and rotate legacy credentials.' });
+    if (password?.setting && password.setting !== 'scram-sha-256') findings.push({ code: 'DB_PASSWORD_ENCRYPTION_WEAK', severity: 'MEDIUM', title: 'Password encryption setting is not SCRAM-SHA-256', description: `password_encryption is set to "${password.setting}".`, recommendation: 'Prefer scram-sha-256 for newly set PostgreSQL passwords and rotate legacy credentials.', confidence: 'MEDIUM', evidence: { passwordEncryption: password.setting } });
     return {
       module: 'database_metadata_readonly',
       summary: `Read-only PostgreSQL metadata review completed; ${findings.length} configuration indicator(s) observed.`,
