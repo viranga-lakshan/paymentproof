@@ -14,6 +14,7 @@ import { dashboardRouter } from './modules/dashboard/routes';
 import { deepScanRequestsRouter } from './modules/deep-scan-requests/routes';
 import { organizationsRouter } from './modules/organizations/routes';
 import { paymentLabRouter } from './modules/payment-lab/routes';
+import { paymentProviderWebhookRouter } from './modules/payment-lab/provider-webhooks';
 import { publicScanRouter } from './modules/public-scan/routes';
 import { ssrfCallbackRouter } from './modules/ssrf-callback/routes';
 import { usersRouter } from './modules/users/routes';
@@ -51,6 +52,8 @@ export function createApp(): Express {
   });
 
   app.use('/api', globalLimiter);
+  // Provider callbacks verify their own signatures and do not use browser sessions or CSRF tokens.
+  app.use('/api/v1/payment-lab/webhooks', paymentProviderWebhookRouter);
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
   // Blind SSRF callbacks are authenticated by a high-entropy one-time token, not browser cookies.
