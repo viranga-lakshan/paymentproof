@@ -7,7 +7,7 @@ import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
 
-type ClaimedJob = { id: string; requestId: string; organizationId: string; leaseToken: string };
+type ClaimedJob = { id: string; requestId: string; organizationId: string; leaseToken: string; retestOfRunId: string | null };
 type ApprovedRequest = {
   websiteUrl: string;
   websiteHost: string;
@@ -54,7 +54,7 @@ export function startDeepScanWorker(): () => Promise<void> {
             "error" = NULL
         FROM candidate
         WHERE job."id" = candidate."id"
-        RETURNING job."id", job."requestId", job."organizationId", job."leaseToken"`,
+        RETURNING job."id", job."requestId", job."organizationId", job."leaseToken", job."retestOfRunId"`,
         leaseToken,
       );
       const job = claimed[0];
@@ -106,6 +106,25 @@ export function startDeepScanWorker(): () => Promise<void> {
             request.websiteUrl, approvedScope, callbackBaseUrl, job.organizationId, job.requestId,
           ));
         }
+        const findings = moduleResults.flatMap((result) => result.findings);
+        let findingDelta: { new: string[]; persistent: string[]; resolved: string[] } | undefined;
+        if (job.retestOfRunId) {
+          const previousRuns = await prisma.$queryRawUnsafe<Array<{ results: unknown }>>(
+            'SELECT "results" FROM "DeepScanRun" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
+            job.retestOfRunId, job.organizationId,
+          );
+          const previousResults = previousRuns[0]?.results && typeof previousRuns[0].results === 'object'
+            ? previousRuns[0].results as Record<string, unknown> : {};
+          const previousFindings = Array.isArray(previousResults.findings) ? previousResults.findings : [];
+          const codes = (items: unknown[]) => items.map((item) => item && typeof item === 'object' && 'code' in item ? String((item as {code: unknown}).code) : 'UNKNOWN');
+          const oldCodes = codes(previousFindings);
+          const newCodes = codes(findings);
+          findingDelta = {
+            new: [...new Set(newCodes.filter((code) => !oldCodes.includes(code)))],
+            persistent: [...new Set(newCodes.filter((code) => oldCodes.includes(code)))],
+            resolved: [...new Set(oldCodes.filter((code) => !newCodes.includes(code)))],
+          };
+        }
         const results = {
           module: 'deep_security_assessment',
           summary: moduleResults.map((result) => result.summary).join('; '),
@@ -114,7 +133,8 @@ export function startDeepScanWorker(): () => Promise<void> {
           requestsSent: moduleResults.reduce((sum, result) => sum + result.requestsSent, 0),
           tested: moduleResults.flatMap((result) => result.tested),
           callbackIds: moduleResults.flatMap((result) => 'callbackId' in result ? [result.callbackId] : []),
-          findings: moduleResults.flatMap((result) => result.findings),
+          findings,
+          ...(findingDelta ? { findingDelta } : {}),
         };
         const completed = await prisma.$executeRawUnsafe(
           `UPDATE "DeepScanRun"
