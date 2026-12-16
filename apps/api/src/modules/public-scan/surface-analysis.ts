@@ -38,7 +38,7 @@ export function surfaceAnalysisModule(html: string, pageUrl: URL): ScanModule {
       title: 'Potential secret or database connection material in public content',
       severity: 'HIGH',
       confidence: 'MEDIUM',
-      description: \`Publicly delivered page content matched \${secretMatches.length} sensitive-material pattern(s): \${secretMatches.join(', ')}. Values are intentionally not retained. This may be sample text or a false positive and needs owner-side verification.\`,
+      description: \`Publicly delivered page content matched ${secretMatches.length} sensitive-material pattern(s): ${secretMatches.join(', ')}. Values are intentionally not retained. This may be sample text or a false positive and needs owner-side verification.\`,
       recommendation: 'Treat any genuine credential as compromised: revoke and rotate it, remove it from frontend assets and source history, move secrets to server-side secret storage, and review access logs. Never place database connection strings or private keys in browser-delivered code.',
       evidence: { categories: secretMatches },
     });
@@ -64,7 +64,7 @@ export function surfaceAnalysisModule(html: string, pageUrl: URL): ScanModule {
       title: 'Client-side script injection sink indicators found',
       severity: 'LOW',
       confidence: 'MEDIUM',
-      description: \`Public HTML contains \${inlineHandlers} inline event handler(s) and \${dangerousSinks.length} potentially dangerous DOM sink indicator(s). This is not proof of XSS: exploitability depends on whether untrusted input reaches these sinks without safe encoding.\`,
+      description: \`Public HTML contains ${inlineHandlers} inline event handler(s) and ${dangerousSinks.length} potentially dangerous DOM sink indicator(s). This is not proof of XSS: exploitability depends on whether untrusted input reaches these sinks without safe encoding.\`,
       recommendation: 'Prefer textContent and safe DOM APIs, remove inline event handlers, apply context-aware output encoding, and use a strict nonce/hash-based Content Security Policy. Confirm source-to-sink flows during an authorized code review.',
       evidence: { inlineEventHandlerCount: inlineHandlers, sinkNames: dangerousSinks },
     });
@@ -80,7 +80,7 @@ export function surfaceAnalysisModule(html: string, pageUrl: URL): ScanModule {
       title: 'URL-fetch or redirect-style parameters discovered',
       severity: 'INFORMATIONAL',
       confidence: 'MEDIUM',
-      description: \`Public content references \${uniqueUrlParams.length} URL-like parameter name(s). These can be legitimate; the scanner does not send SSRF payloads or request internal addresses.\`,
+      description: \`Public content references ${uniqueUrlParams.length} URL-like parameter name(s). These can be legitimate; the scanner does not send SSRF payloads or request internal addresses.\`,
       recommendation: 'For endpoints that fetch remote resources, enforce strict destination allow-lists, resolve and validate every redirect, block private/link-local/loopback ranges, and avoid accepting arbitrary redirect destinations.',
       evidence: { parameterNames: uniqueUrlParams },
     });
@@ -88,7 +88,7 @@ export function surfaceAnalysisModule(html: string, pageUrl: URL): ScanModule {
 
   return {
     module: 'public_surface_analysis',
-    summary: \`\${apiRefs.size} API-like route(s), \${findings.length} review indicator(s)\`,
+    summary: \`${apiRefs.size} API-like route(s), ${findings.length} review indicator(s)\`,
     findings,
     data: {
       scopeNote: 'Read-only browser-visible content analysis only. No API endpoints were actively probed; no JavaScript was executed; no secrets or database values are retained.',
