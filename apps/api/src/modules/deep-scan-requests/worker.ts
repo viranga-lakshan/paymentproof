@@ -4,7 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { audit } from '../../lib/audit';
 import { config } from '../../config/env';
 import { logger } from '../../lib/logger';
+import { isLabHostAllowed } from '../../lib/network';
+import type { ScanModule } from '../../lib/scan-modules';
 import { runPublicScan } from '../public-scan/engine';
+import { deduplicateFindings, runAdvancedApiAndGraphqlAssessment, type AdvancedApiGraphqlResult } from './api-graphql-engine';
 import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
 import { runDatabaseMetadataReview } from './database-metadata';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
@@ -125,6 +128,8 @@ export function startDeepScanWorker(): () => Promise<void> {
         const callbackIds: string[] = [];
         const rawFindings: Array<Record<string, unknown>> = [];
         const discoveredApiSet = new Set<string>();
+        let passiveModules: ScanModule[] | undefined;
+        let apiGraphqlAssessment: Omit<AdvancedApiGraphqlResult, 'findings'> | undefined;
         let testedParameters = 0;
         let requestsSent = 0;
 
@@ -132,6 +137,7 @@ export function startDeepScanWorker(): () => Promise<void> {
         if (approvedModules.has('PASSIVE_WEBSITE_SCAN')) {
           try {
             const passive = await runPublicScan(request.websiteUrl, { maxPages: 12, maxDepth: 2, allowedHostPatterns: approvedScope });
+            passiveModules = passive.modules;
             for (const mod of passive.modules) {
               const data = mod.data as { apiDiscovery?: Array<{ endpoint?: unknown }>; discoveredApiRoutes?: unknown[] } | undefined;
               if (Array.isArray(data?.apiDiscovery)) {
@@ -170,6 +176,44 @@ export function startDeepScanWorker(): () => Promise<void> {
           }
         } else {
           moduleStatuses.push({ module: 'PASSIVE_WEBSITE_SCAN', label: 'Passive Website Scan', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 1b. Automated REST API & GraphQL Discovery + Unauthenticated/Bounded Security Engine
+        try {
+          const apiPolicy = {
+            allowedHostPatterns: approvedScope,
+            allowPrivateNetworks: isLabHostAllowed(new URL(request.websiteUrl).hostname),
+          };
+          const apiGraphql = await runAdvancedApiAndGraphqlAssessment({
+            targetUrl: request.websiteUrl,
+            policy: apiPolicy,
+            passiveModules,
+          });
+          for (const inv of apiGraphql.inventory) discoveredApiSet.add(inv.endpoint);
+          rawFindings.push(...apiGraphql.findings);
+          requestsSent += apiGraphql.requestsSent;
+          summaries.push(
+            `API/GraphQL discovery: ${apiGraphql.discoveryStats.restEndpoints} REST, ${apiGraphql.discoveryStats.graphqlEndpoints} GraphQL, ${apiGraphql.discoveryStats.openApiSpecsFound} OpenAPI spec(s)`,
+          );
+          scopeNotes.push(apiGraphql.coverageNote);
+          const { findings: _apiFindings, ...apiMeta } = apiGraphql;
+          apiGraphqlAssessment = apiMeta;
+          moduleStatuses.push({
+            module: 'API_GRAPHQL_DISCOVERY_AND_AUDIT',
+            label: 'Automated REST API & GraphQL Security',
+            status: 'COMPLETED',
+            summary: `${apiGraphql.discoveryStats.totalEndpoints} endpoint(s) inventoried (${apiGraphql.discoveryStats.graphqlEndpoints} GraphQL, ${apiGraphql.discoveryStats.openApiSpecsFound} OpenAPI), ${apiGraphql.findings.length} finding(s).`,
+            findingCount: apiGraphql.findings.length,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.slice(0, 240) : 'Automated API/GraphQL assessment failed';
+          moduleStatuses.push({
+            module: 'API_GRAPHQL_DISCOVERY_AND_AUDIT',
+            label: 'Automated REST API & GraphQL Security',
+            status: 'ERROR',
+            summary: msg,
+            findingCount: 0,
+          });
         }
 
         // 2. SQL Injection Testing
@@ -355,7 +399,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           moduleStatuses.push({ module: 'DATABASE_METADATA', label: 'PostgreSQL Metadata Security Review', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
 
-        const findings = rawFindings.map(classifyFinding);
+        const findings = deduplicateFindings(rawFindings.map(classifyFinding));
         let findingDelta: { new: string[]; persistent: string[]; resolved: string[] } | undefined;
         if (job.retestOfRunId) {
           const previousRuns = await prisma.$queryRawUnsafe<Array<{ results: unknown }>>(
@@ -389,6 +433,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           tested,
           callbackIds,
           discoveredApiEndpoints: [...discoveredApiSet].slice(0, 30),
+          ...(apiGraphqlAssessment ? { apiGraphqlAssessment } : {}),
           moduleStatuses,
           findings,
           ...(findingDelta ? { findingDelta } : {}),

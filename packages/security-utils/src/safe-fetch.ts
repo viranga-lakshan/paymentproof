@@ -6,8 +6,9 @@ import type { TLSSocket } from 'node:tls';
 import { checkAddress, NetworkPolicyError, validateUrl, type NetworkPolicy } from './network-policy';
 
 export interface SafeFetchOptions {
-  method?: 'GET' | 'HEAD';
+  method?: 'GET' | 'HEAD' | 'POST' | 'OPTIONS';
   headers?: Record<string, string>;
+  body?: string | Buffer;
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
@@ -90,11 +91,19 @@ function single(
   const isHttps = target.protocol === 'https:';
   const lib = isHttps ? https : http;
   return new Promise((resolve, reject) => {
+    const bodyBuf = opts.body !== undefined
+      ? (Buffer.isBuffer(opts.body) ? opts.body : Buffer.from(opts.body, 'utf8'))
+      : undefined;
     const req = lib.request(
       target,
       {
         method: opts.method,
-        headers: { 'user-agent': USER_AGENT, accept: '*/*', ...opts.headers },
+        headers: {
+          'user-agent': USER_AGENT,
+          accept: '*/*',
+          ...(bodyBuf ? { 'content-length': String(bodyBuf.length) } : {}),
+          ...opts.headers,
+        },
         lookup: createPinnedLookup(Boolean(policy.allowPrivateNetworks)),
         timeout: opts.timeoutMs,
         ...(isHttps ? { rejectUnauthorized: !opts.allowInvalidCertificates } : {}),
@@ -148,6 +157,7 @@ function single(
     );
     req.on('timeout', () => req.destroy(new NetworkPolicyError('Request timed out', 'TIMEOUT')));
     req.on('error', reject);
+    if (bodyBuf) req.write(bodyBuf);
     req.end();
   });
 }

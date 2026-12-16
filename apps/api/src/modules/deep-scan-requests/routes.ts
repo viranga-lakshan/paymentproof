@@ -383,6 +383,9 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
   const moduleStatuses = Array.isArray(result.moduleStatuses)
     ? (result.moduleStatuses as Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>)
     : undefined;
+  const apiGraphqlAssessment = result.apiGraphqlAssessment && typeof result.apiGraphqlAssessment === 'object'
+    ? (result.apiGraphqlAssessment as Parameters<typeof renderAssessmentPdf>[0]['apiGraphqlAssessment'])
+    : undefined;
   const report = renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
@@ -393,6 +396,7 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
     summary: String(result.summary ?? 'Assessment completed; see finding list.'),
     scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
     moduleStatuses,
+    apiGraphqlAssessment,
     findings,
   });
   const snapshot = {
@@ -466,6 +470,9 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
   const moduleStatuses = Array.isArray(result.moduleStatuses)
     ? (result.moduleStatuses as Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>)
     : undefined;
+  const apiGraphqlAssessment = result.apiGraphqlAssessment && typeof result.apiGraphqlAssessment === 'object'
+    ? (result.apiGraphqlAssessment as Parameters<typeof renderAssessmentPdf>[0]['apiGraphqlAssessment'])
+    : undefined;
   const report = renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
@@ -476,6 +483,7 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
     summary: String(result.summary ?? 'Assessment completed; see finding list.'),
     scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
     moduleStatuses,
+    apiGraphqlAssessment,
     findings,
   });
   res.setHeader('content-type', 'application/pdf');
@@ -1120,6 +1128,9 @@ deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requi
   const moduleStatuses = Array.isArray(result.moduleStatuses)
     ? (result.moduleStatuses as Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>)
     : undefined;
+  const apiGraphqlAssessment = result.apiGraphqlAssessment && typeof result.apiGraphqlAssessment === 'object'
+    ? (result.apiGraphqlAssessment as Parameters<typeof renderAssessmentPdf>[0]['apiGraphqlAssessment'])
+    : undefined;
   const report = renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
@@ -1130,6 +1141,7 @@ deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requi
     summary: String(result.summary ?? 'Assessment completed; see finding list.'),
     scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
     moduleStatuses,
+    apiGraphqlAssessment,
     findings,
   });
   res.setHeader('content-type', 'application/pdf');
