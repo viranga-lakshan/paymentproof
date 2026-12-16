@@ -28,6 +28,7 @@ const schema = z.object({
     .transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
   VERIFICATION_VALIDITY_DAYS: z.coerce.number().int().min(1).max(365).default(90),
   SSRF_CALLBACK_BASE_URL: z.string().url().optional(),
+  DB_METADATA_ALLOWED_HOSTS: z.string().default('').transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
