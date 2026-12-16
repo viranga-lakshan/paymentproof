@@ -85,7 +85,9 @@ export async function attemptMarkPaid(merchant: LabMerchant, order: LabOrder, si
     return { paid: true };
   }
 
-  // Secure path — every check below is required, in this order.
+  // Secure path — verify the provider signal first, then apply the event and
+  // order transition atomically. The database unique constraints are the final
+  // guard against concurrent duplicate events and transaction reuse.
   if (signal.source !== 'WEBHOOK') {
     await recordEvent(merchant.id, order.id, signal, false);
     return { paid: false, reason: 'FRONTEND_SIGNAL_NOT_TRUSTED' };
@@ -95,10 +97,6 @@ export async function attemptMarkPaid(merchant: LabMerchant, order: LabOrder, si
     await recordEvent(merchant.id, order.id, signal, false);
     return { paid: false, reason: 'INVALID_SIGNATURE' };
   }
-  const already = await prisma.labWebhookEvent.findUnique({ where: { merchantId_eventId: { merchantId: merchant.id, eventId: signal.eventId } } });
-  if (already?.processedAt) {
-    return { paid: false, reason: 'DUPLICATE_EVENT' };
-  }
   if (signal.claimedStatus !== 'SUCCEEDED') {
     await recordEvent(merchant.id, order.id, signal, false);
     return { paid: false, reason: 'NOT_A_SUCCESS_EVENT' };
@@ -107,18 +105,54 @@ export async function attemptMarkPaid(merchant: LabMerchant, order: LabOrder, si
     await recordEvent(merchant.id, order.id, signal, false);
     return { paid: false, reason: 'AMOUNT_MISMATCH' };
   }
-  const reused = await prisma.labOrder.findFirst({ where: { merchantId: merchant.id, providerTxnId: signal.transactionId, NOT: { id: order.id } } });
-  if (reused) {
-    await recordEvent(merchant.id, order.id, signal, false);
-    return { paid: false, reason: 'TRANSACTION_REUSED' };
-  }
   if (order.status !== 'PENDING') {
     await recordEvent(merchant.id, order.id, signal, false);
     return { paid: false, reason: 'INVALID_STATE_TRANSITION' };
   }
-  await prisma.labOrder.update({ where: { id: order.id }, data: { status: 'PAID', providerTxnId: signal.transactionId } });
-  await recordEvent(merchant.id, order.id, signal, true);
-  return { paid: true };
+
+  try {
+    const applied = await prisma.$transaction(async (tx) => {
+      await tx.labWebhookEvent.create({
+        data: {
+          merchantId: merchant.id,
+          orderId: order.id,
+          eventId: signal.eventId,
+          type: signal.claimedStatus,
+          payload: webhookPayload(order.id, signal),
+        },
+      });
+      const changed = await tx.labOrder.updateMany({
+        where: { id: order.id, merchantId: merchant.id, status: 'PENDING', providerTxnId: null },
+        data: { status: 'PAID', providerTxnId: signal.transactionId },
+      });
+      if (changed.count !== 1) {
+        // Do not consume an event id when the order transition did not happen.
+        await tx.labWebhookEvent.deleteMany({ where: { merchantId: merchant.id, eventId: signal.eventId } });
+        return false;
+      }
+      await tx.labWebhookEvent.update({
+        where: { merchantId_eventId: { merchantId: merchant.id, eventId: signal.eventId } },
+        data: { processedAt: new Date() },
+      });
+      return true;
+    });
+    return applied
+      ? { paid: true }
+      : { paid: false, reason: 'INVALID_STATE_TRANSITION' };
+  } catch (error) {
+    if ((error as { code?: string })?.code !== 'P2002') throw error;
+    const duplicateEvent = await prisma.labWebhookEvent.findUnique({
+      where: { merchantId_eventId: { merchantId: merchant.id, eventId: signal.eventId } },
+      select: { id: true },
+    });
+    if (duplicateEvent) return { paid: false, reason: 'DUPLICATE_EVENT' };
+    const reused = await prisma.labOrder.findFirst({
+      where: { merchantId: merchant.id, providerTxnId: signal.transactionId, NOT: { id: order.id } },
+      select: { id: true },
+    });
+    if (reused) return { paid: false, reason: 'TRANSACTION_REUSED' };
+    throw error;
+  }
 }
 
 function webhookPayload(orderId: string, signal: PaymentSignal) {
@@ -154,8 +188,13 @@ export type TransitionOutcome = { applied: true } | { applied: false; reason: 'I
 export async function attemptTransition(merchant: LabMerchant, order: LabOrder, to: LabOrder['status']): Promise<TransitionOutcome> {
   const allowed = merchant.insecureMode || ALLOWED_TRANSITIONS[order.status].includes(to);
   if (!allowed) return { applied: false, reason: 'INVALID_TRANSITION' };
-  await prisma.labOrder.update({ where: { id: order.id }, data: { status: to } });
-  return { applied: true };
+  const changed = await prisma.labOrder.updateMany({
+    where: { id: order.id, merchantId: merchant.id, status: order.status },
+    data: { status: to },
+  });
+  return changed.count === 1
+    ? { applied: true }
+    : { applied: false, reason: 'INVALID_TRANSITION' };
 }
 
 export type FulfilOutcome = { released: true } | { released: false; reason: 'PAYMENT_NOT_VERIFIED' };
@@ -165,13 +204,18 @@ export async function attemptFulfil(merchant: LabMerchant, order: LabOrder): Pro
   if (!merchant.insecureMode && order.status !== 'PAID') {
     return { released: false, reason: 'PAYMENT_NOT_VERIFIED' };
   }
-  await prisma.labOrder.update({ where: { id: order.id }, data: { status: 'FULFILLED', fulfilledAt: new Date() } });
-  return { released: true };
+  const changed = await prisma.labOrder.updateMany({
+    where: { id: order.id, merchantId: merchant.id, status: order.status },
+    data: { status: 'FULFILLED', fulfilledAt: new Date() },
+  });
+  return changed.count === 1
+    ? { released: true }
+    : { released: false, reason: 'PAYMENT_NOT_VERIFIED' };
 }
 
 export interface ReconciliationMismatch {
   orderId: string;
-  reason: 'PAID_WITHOUT_PROCESSED_EVENT' | 'EVENT_TRANSACTION_MISMATCH';
+  reason: 'PAID_WITHOUT_PROCESSED_EVENT' | 'MULTIPLE_PROCESSED_EVENTS' | 'EVENT_TRANSACTION_MISMATCH';
 }
 
 /** PP-012: every PAID order must have exactly one processed webhook event recorded with a matching transaction id. */
@@ -182,6 +226,10 @@ export async function reconcile(merchantId: string): Promise<ReconciliationMisma
     const processed = order.webhookEvents.filter((e) => e.processedAt);
     if (processed.length === 0) {
       mismatches.push({ orderId: order.id, reason: 'PAID_WITHOUT_PROCESSED_EVENT' });
+      continue;
+    }
+    if (processed.length !== 1) {
+      mismatches.push({ orderId: order.id, reason: 'MULTIPLE_PROCESSED_EVENTS' });
       continue;
     }
     const payload = processed[0]!.payload as { transactionId?: string };
