@@ -17,9 +17,11 @@ The public scanner is read-only. It makes normal HTTP(S) reads only to a website
 
 ## Available with manual authorization
 
-The website intake workflow is administrator-controlled: clients send website details and signed authorization documents by email; a platform administrator manually adds the organization, website URL and email/document reference, confirms the document was received and reviewed, approves exact hosts/modules, and sets an expiry. The passive scanner becomes available only after the request is approved with the `PASSIVE_WEBSITE_SCAN` module. The active deep-scan runner currently implements only bounded SQL injection indicators against eligible public GET parameters.
+The website intake workflow is administrator-controlled: clients send website details and signed authorization documents by email; a platform administrator manually adds the organization, website URL and email/document reference, confirms the document was received and reviewed, approves exact hosts/modules, and sets an expiry. The passive scanner becomes available only after the request is approved with the `PASSIVE_WEBSITE_SCAN` module. The active deep-scan runner implements bounded SQL injection indicators and safe reflected-input/HTML-context checks against eligible public GET parameters, only when each module is separately requested and approved.
 
 SQL injection checks skip credential-like parameters, cap candidates and response sizes, stay inside the approved host scope, and store response metadata rather than response bodies or returned database rows. Boolean/time differentials are indicators and can be false positives.
+
+Safe reflected-input checks use a unique inert custom HTML element as the probe. They do not use script tags, event handlers, JavaScript URLs, browser execution, form submission or authentication. The verifier only reports a raw HTML reflection indicator when the exact inert element is returned as markup; it does not claim confirmed executable XSS. It checks a small number of discovered public GET parameters, skips credential-like parameter names, stays within the approved host scope, and stores only redacted URL/parameter/status metadata.
 
 The module selection UI intentionally disables modules that do not yet have an execution implementation. Do not mark a requested module as completed merely because it was selected or approved.
 
@@ -69,7 +71,7 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 | Bounded SQL injection indicator checks | Implemented behind manual approval and persisted database-backed queue |
 | Active API auth/authz and IDOR | Not implemented; requires owner-provided test identities and synthetic data |
 | Active SSRF callback verification | Not implemented; requires an operator-controlled callback service and explicit approval |
-| Reflected XSS verification | Not implemented; requires safe staging fixtures and non-executing verification |
+| Reflected XSS verification | Implemented as bounded inert reflected-input / raw HTML-context indicator; no JavaScript execution |
 | Database metadata connector | Not implemented; requires owner-provided read-only access |
 | Payment business-logic testing | Existing mock-lab foundation; keep all scenarios synthetic |
 | Mock payment processing concurrency | Secure mock path uses a single database transaction, atomic PENDING-to-PAID update, unique event id and unique merchant transaction constraints | Applies only to synthetic PaymentProof lab records; not a real provider adapter |
@@ -80,11 +82,11 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 Never report an unimplemented module as passed. Reports must distinguish **observed**, **suspected**, **not tested**, and **not applicable**.
 
 
-The organization dashboard now exposes approved deep-assessment requests, allows a member with the scan-create permission to enqueue the separately approved SQL injection module, polls queued/running jobs, and displays stored findings and evidence metadata. The client dashboard still cannot submit arbitrary URLs or change the approved scope.
+The organization dashboard now exposes approved deep-assessment requests, allows a member with the scan-create permission to enqueue separately approved SQL injection and/or safe reflected-input modules, polls queued/running jobs, and displays stored findings and evidence metadata. The client dashboard still cannot submit arbitrary URLs or change the approved scope.
 
 ## Deep-scan job execution
 
-Authorized SQL-injection assessments are persisted as `QUEUED` jobs in PostgreSQL rather than launched as fire-and-forget request callbacks. The API worker claims jobs with `FOR UPDATE SKIP LOCKED`, a renewable lease and a fencing token, so multiple API instances can share the queue and an expired lease can be reclaimed after a worker crash. The worker re-checks that the request remains approved, unexpired and explicitly includes `SQL_INJECTION_SAFE` immediately before executing. A partial unique index permits only one queued/running job per authorization request. This is a lightweight database-backed queue; it is not BullMQ/Redis and does not yet provide a separate horizontally scaled worker deployment or operator retry controls.
+Authorized SQL-injection assessments are persisted as `QUEUED` jobs in PostgreSQL rather than launched as fire-and-forget request callbacks. The API worker claims jobs with `FOR UPDATE SKIP LOCKED`, a renewable lease and a fencing token, so multiple API instances can share the queue and an expired lease can be reclaimed after a worker crash. The worker re-checks that the request remains approved, unexpired and explicitly includes the selected `SQL_INJECTION_SAFE` and/or `XSS_REFLECTION_SAFE` module immediately before executing. A partial unique index permits only one queued/running job per authorization request. This is a lightweight database-backed queue; it is not BullMQ/Redis and does not yet provide a separate horizontally scaled worker deployment or operator retry controls.
 
 ## Synthetic Payment Security Lab (implemented)
 
@@ -108,7 +110,7 @@ The Secure policy should pass the defined expected outcomes. Vulnerable Demo int
 
 ## Administrator-managed website intake
 
-Clients do not submit website URLs through the dashboard. They email the PaymentProof team their company/contact details, website URL, requested scope, and signed authorization document. A platform administrator creates the intake record against the correct organization, records an email/document reference, manually reviews the document, approves the host scope and selects `PASSIVE_WEBSITE_SCAN` (and optionally the separately implemented `SQL_INJECTION_SAFE` module). Approval is MFA-protected and expires after the configured validity window. The scanner UI lists only approved, unexpired passive-scan requests; the scan API accepts the request ID rather than a caller-supplied URL and derives the target URL from the approved record. This prevents clients from changing the scan destination after approval.
+Clients do not submit website URLs through the dashboard. They email the PaymentProof team their company/contact details, website URL, requested scope, and signed authorization document. A platform administrator creates the intake record against the correct organization, records an email/document reference, manually reviews the document, approves the host scope and selects `PASSIVE_WEBSITE_SCAN` (and optionally the separately implemented `SQL_INJECTION_SAFE` and/or `XSS_REFLECTION_SAFE` module). Approval is MFA-protected and expires after the configured validity window. The scanner UI lists only approved, unexpired passive-scan requests; the scan API accepts the request ID rather than a caller-supplied URL and derives the target URL from the approved record. This prevents clients from changing the scan destination after approval.
 
 The client-facing Deep Scan Access page is now informational only and the client submission navigation has been removed. The platform administrator uses **Administration → Deep Scan Reviews** to add and review websites.
 
