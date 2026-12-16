@@ -17,7 +17,7 @@ type Result = {
 type Run = { mode: Mode; syntheticOnly: boolean; completedAt: string; summary: { total: number; passed: number; failed: number }; results: Result[] };
 
 export default function ApiSecurityLabPage() {
-  const { org, can } = useSession();
+  const { can } = useSession();
   const [mode, setMode] = React.useState<Mode>('SECURE');
   const [run, setRun] = React.useState<Run | null>(null);
   const execute = useMutation({
