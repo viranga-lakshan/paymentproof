@@ -61,6 +61,14 @@ function platformUser(req: Request) {
   return req.ctx.user;
 }
 
+function findingDeltaNote(value: unknown): string {
+  if (!value || typeof value !== 'object') return '';
+  const delta = value as Record<string, unknown>;
+  const labels = ['new', 'persistent', 'resolved'] as const;
+  const parts = labels.map((key) => key + ': ' + (Array.isArray(delta[key]) ? (delta[key] as unknown[]).map(String).join(', ') || 'none' : 'none'));
+  return ' Retest comparison — ' + parts.join('; ') + '.';
+}
+
 deepScanRequestsRouter.get('/', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
@@ -184,13 +192,13 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
     host: run.websiteHost,
     status: run.status,
     summary: String(result.summary ?? 'Assessment completed; see finding list.'),
-    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.'),
+    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
     findings,
   });
   const snapshot = {
     requestId: run.requestId, runId: run.id, host: run.websiteHost, companyName: run.companyName,
     completedAt: run.completedAt?.toISOString() ?? null, summary: String(result.summary ?? ''),
-    scopeNote: String(result.scopeNote ?? ''), findings, callbackObservations: callbackRecords, reportSha256: report.sha256,
+    scopeNote: String(result.scopeNote ?? '') + findingDeltaNote(result.findingDelta), findings, callbackObservations: callbackRecords, findingDelta: result.findingDelta ?? null, reportSha256: report.sha256,
   };
   const saved = await prisma.deepScanReport.create({
     data: { id: randomUUID(), organizationId: org.id, runId: run.id, generatedById: userId, sha256: report.sha256, contentBytes: report.bytes, snapshot },
