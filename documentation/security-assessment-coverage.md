@@ -32,7 +32,7 @@ The payment scenarios to support in the lab are:
 - Server-side amount and currency recalculation (ignore client-supplied totals).
 - Payment status derived only from verified provider state.
 - Order transitions constrained by a server-side state machine.
-- Webhook signature, timestamp and event-idempotency validation.
+- Webhook signature and event-idempotency validation (the synthetic signature covers the event ID, order, status, amount, currency and transaction ID).
 - Duplicate/replay event handling.
 - Checkout completion and fulfilment authorization.
 - Fulfilment exactly once after verified payment.
@@ -79,6 +79,8 @@ A production-grade downloadable PDF job with immutable report snapshots, signed 
 
 Never report an unimplemented module as passed. Reports must distinguish **observed**, **suspected**, **not tested**, and **not applicable**.
 
+
+The organization dashboard now exposes approved deep-assessment requests, allows a member with the scan-create permission to enqueue the separately approved SQL injection module, polls queued/running jobs, and displays stored findings and evidence metadata. The client dashboard still cannot submit arbitrary URLs or change the approved scope.
 
 ## Deep-scan job execution
 
