@@ -2,9 +2,11 @@ import { prisma } from '@paymentproof/database';
 import { createApp } from './app';
 import { config } from './config/env';
 import { logger } from './lib/logger';
+import { startDeepScanWorker } from './modules/deep-scan-requests/worker';
 
 const cfg = config(); // fail fast on invalid configuration
 const app = createApp();
+const stopDeepScanWorker = startDeepScanWorker();
 
 const server = app.listen(cfg.API_PORT, () => {
   logger.info({ port: cfg.API_PORT, env: cfg.NODE_ENV, labMode: cfg.ALLOW_LOCAL_LAB }, 'PaymentProof API listening');
@@ -14,6 +16,7 @@ server.headersTimeout = 15_000;
 
 async function shutdown(signal: string) {
   logger.info({ signal }, 'shutting down');
+  stopDeepScanWorker();
   server.close(async () => {
     await prisma.$disconnect();
     process.exit(0);
