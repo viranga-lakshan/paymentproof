@@ -13,7 +13,7 @@
 * **The API is the only component that touches the database.** The dashboard never imports Prisma.
 * **Public website scans** run independently of target registration and website-owner verification. The user supplies a public URL; `safeFetch` enforces public-address, port, response-size, timeout and redirect policies. Results are stored under the signed-in user's organization.
 * **Manual deep-scan requests** are stored in `DeepScanRequest`. A company submits the URL/scope/modules and emails its permission documents; a platform administrator reviews them and grants a time-limited, host-scoped approval. This is separate from the passive public scanner.
-* **Legacy deep assessments** still use the target verification and assessment authorization workflow. The new request-review workflow currently records approvals; active SQLi and authenticated backend execution engines are not yet connected to it.
+* **Legacy deep assessments** still use the target verification and assessment authorization workflow. The new request-review workflow gates a bounded SQLi engine for discovered public GET query parameters. Authenticated API/backend testing and other active modules remain pending.
 * **Long-running work runs in workers, never in HTTP handlers.** Starting an assessment only creates `ScanJob` rows (`QUEUED`, deduplicated by `assessmentId:method`). The Phase 3 workers will claim them via BullMQ.
 
 ## Logical services → code
@@ -25,7 +25,7 @@
 | Organization & customer management | `modules/organizations` | 1 ✔ |
 | Target authorization service | `modules/targets` (verification, approval, authorization records) — deep assessments only | 2 ✔ |
 | Public website scanner | `modules/public-scan` (read-only live URL scan, no target-owner verification) | Baseline implemented |
-| Manual deep-scan review | `modules/deep-scan-requests` + `DeepScanRequest` | Request, review queue and scoped approval implemented; active engines pending |
+| Manual deep-scan review | `modules/deep-scan-requests` + `DeepScanRequest` | Request, review queue and scoped approval implemented; bounded GET-parameter SQLi engine implemented; other active engines pending |
 | Assessment scope & lifecycle | `modules/assessments` | 2 ✔ |
 | Audit logging | `lib/audit.ts`, `modules/audit` | 1 ✔ |
 | Network egress policy (SSRF) | `packages/security-utils` | 1 ✔ |
