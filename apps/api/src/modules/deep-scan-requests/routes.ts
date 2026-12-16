@@ -112,7 +112,16 @@ deepScanRequestsRouter.get('/runs', requireAuth(), requireOrg, requirePermission
     'SELECT "id","requestId","status","results","error","startedAt","completedAt","retestOfRunId" FROM "DeepScanRun" WHERE "organizationId"=$1::uuid ORDER BY "startedAt" DESC LIMIT 50',
     org.id,
   );
-  res.json({ items: runs });
+  const items = await Promise.all(runs.map(async (run) => {
+    const result = run.results && typeof run.results === 'object' ? run.results as Record<string, unknown> : {};
+    const ids = Array.isArray(result.callbackIds) ? result.callbackIds.filter((id): id is string => typeof id === 'string') : [];
+    const ssrfCallbacks = ids.length ? await prisma.ssrfCallbackToken.findMany({
+      where: { id: { in: ids }, organizationId: org.id },
+      select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true, expiresAt: true },
+    }) : [];
+    return { ...run, ssrfCallbacks };
+  }));
+  res.json({ items });
 });
 
 deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
