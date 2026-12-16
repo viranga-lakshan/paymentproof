@@ -1,0 +1,108 @@
+import { prisma } from '@paymentproof/database';
+import { Router } from 'express';
+import { audit } from '../../lib/audit';
+import { tenant } from '../../lib/context';
+import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
+import { notFound, unprocessable } from '../../lib/errors';
+import { parse } from '../../lib/validate';
+import { z } from 'zod';
+import { ensureLabMerchant, resetLabMerchant, setInsecureMode } from '../lab-merchant/service';
+import { PP_TEST_CODES, runPpTest } from '../lab-merchant/pp-tests';
+
+export const paymentLabRouter = Router();
+paymentLabRouter.use(requireAuth(), requireOrg);
+
+async function getOrCreateLab(organizationId: string, userId: string) {
+  const domain = \`paymentproof-lab-\${organizationId}.localhost\`;
+  const target = await prisma.target.upsert({
+    where: { organizationId_domain_environment: { organizationId, domain, environment: 'LOCAL_LAB' } },
+    update: {},
+    create: {
+      organizationId,
+      createdById: userId,
+      url: \`http://\${domain}\`,
+      domain,
+      displayDomain: domain,
+      businessName: 'PaymentProof Synthetic Payment Lab',
+      environment: 'LOCAL_LAB',
+      status: 'APPROVED_PASSIVE',
+      approvedScope: [domain],
+      ownerAuthorizerName: 'PaymentProof Lab',
+      ownerAuthorizerTitle: 'Synthetic fixture',
+      assessmentContactName: 'PaymentProof Lab',
+      assessmentContactEmail: 'lab@example.test',
+    },
+  });
+  const merchant = await ensureLabMerchant(organizationId, target.id);
+  return { target, merchant };
+}
+
+paymentLabRouter.get('/', requirePermission('labmerchant.view'), async (req, res) => {
+  const { org, user } = tenant(req);
+  const { target, merchant } = await getOrCreateLab(org.id, user.id);
+  const [orders, runs] = await Promise.all([
+    prisma.labOrder.count({ where: { merchantId: merchant.id } }),
+    prisma.labWebhookEvent.count({ where: { merchantId: merchant.id } }),
+  ]);
+  res.json({
+    lab: {
+      id: merchant.id,
+      mode: merchant.insecureMode ? 'VULNERABLE_DEMO' : 'SECURE',
+      targetName: target.businessName,
+      syntheticOnly: true,
+      orderCount: orders,
+      eventCount: runs,
+      testCodes: PP_TEST_CODES,
+    },
+  });
+});
+
+paymentLabRouter.post('/run', requirePermission('labmerchant.view'), async (req, res) => {
+  const { org, user } = tenant(req);
+  const input = parse(z.object({ resetFixtures: z.boolean().default(true) }), req.body ?? {});
+  const { merchant } = await getOrCreateLab(org.id, user.id);
+  if (input.resetFixtures) await resetLabMerchant(merchant.id);
+  const results = [];
+  for (const code of PP_TEST_CODES) {
+    results.push(await runPpTest(code, merchant));
+  }
+  const failed = results.filter((r) => r.status === 'FAILED').length;
+  const skipped = results.filter((r) => r.status === 'SKIPPED').length;
+  await audit(req, {
+    action: 'payment_lab.tests_completed',
+    entityType: 'LabMerchant',
+    entityId: merchant.id,
+    metadata: { mode: merchant.insecureMode ? 'VULNERABLE_DEMO' : 'SECURE', total: results.length, failed, skipped },
+  });
+  res.json({
+    run: {
+      mode: merchant.insecureMode ? 'VULNERABLE_DEMO' : 'SECURE',
+      syntheticOnly: true,
+      completedAt: new Date().toISOString(),
+      summary: { total: results.length, passed: results.filter((r) => r.status === 'PASSED').length, failed, skipped },
+      results,
+    },
+  });
+});
+
+paymentLabRouter.patch('/mode', requirePermission('labmerchant.manage'), requireMfa, async (req, res) => {
+  const { org, user } = tenant(req);
+  const input = parse(z.object({ mode: z.enum(['VULNERABLE_DEMO', 'SECURE']) }), req.body);
+  const { merchant } = await getOrCreateLab(org.id, user.id);
+  await setInsecureMode(merchant.id, input.mode === 'VULNERABLE_DEMO');
+  await audit(req, {
+    action: 'payment_lab.mode_changed',
+    entityType: 'LabMerchant',
+    entityId: merchant.id,
+    metadata: { mode: input.mode },
+  });
+  res.json({ mode: input.mode });
+});
+
+paymentLabRouter.post('/reset', requirePermission('labmerchant.manage'), requireMfa, async (req, res) => {
+  const { org, user } = tenant(req);
+  const { merchant } = await getOrCreateLab(org.id, user.id);
+  await resetLabMerchant(merchant.id);
+  await audit(req, { action: 'payment_lab.reset', entityType: 'LabMerchant', entityId: merchant.id, metadata: { syntheticOnly: true } });
+  res.status(204).end();
+});
