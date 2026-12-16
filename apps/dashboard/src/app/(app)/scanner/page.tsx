@@ -19,10 +19,19 @@ export default function WebsiteScannerPage() {
   const { org, can, timeZone } = useSession();
   const qc = useQueryClient();
 
-  const [url, setUrl] = React.useState('');
+  const [selectedRequestId, setSelectedRequestId] = React.useState('');
   const [maxPages, setMaxPages] = React.useState(12);
   const [maxDepth, setMaxDepth] = React.useState(2);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
+
+  const approvedSites = useQuery({
+    queryKey: ['approved-passive-sites', org.id],
+    queryFn: () => api<{ items: Array<{ requestId: string; companyName: string; websiteUrl: string; websiteHost: string; expiresAt: string | null }> }>('/public-scans/approved-sites'),
+  });
+
+  React.useEffect(() => {
+    if (!selectedRequestId && approvedSites.data?.items.length) setSelectedRequestId(approvedSites.data.items[0]!.requestId);
+  }, [approvedSites.data, selectedRequestId]);
 
   const listQuery = useQuery({
     queryKey: ['public-scans', org.id],
@@ -49,7 +58,7 @@ export default function WebsiteScannerPage() {
     mutationFn: () =>
       api<{ scan: PublicScanItem }>('/public-scans', {
         method: 'POST',
-        body: { url: url.trim(), maxPages, maxDepth },
+        body: { requestId: selectedRequestId, maxPages, maxDepth },
       }),
     onSuccess: async ({ scan }) => {
       setSelectedId(scan.id);
@@ -67,60 +76,38 @@ export default function WebsiteScannerPage() {
     <>
       <PageHeader
         title="Company Website Security Scanner"
-        description="Check a live website before or after launch. Review public security risks, exposed frontend assets, TLS, headers, cookies, and discoverable API references."
+        description="Run read-only public security checks only against websites added by the PaymentProof team and approved after manual authorization-document review."
       />
 
       {can('publicscan.create') && (
         <Card className="mb-4">
           <CardHeader>
             <div>
-              <CardTitle>Scan your company's live website</CardTitle>
-              <CardDescription>
-                Enter the public URL and start immediately. No DNS verification, verification file, website-owner approval, or separate assessment approval is needed for this passive scan. PaymentProof sign-in and organization access still apply.
-              </CardDescription>
+              <CardTitle>Approved client websites</CardTitle>
+              <CardDescription>Website URLs are added by the PaymentProof administrator after reviewing the client's authorization email. You cannot enter an arbitrary URL here. Only active approved scopes are available.</CardDescription>
             </div>
           </CardHeader>
           <CardContent>
-            <form
-              className="grid gap-3 md:grid-cols-12 md:items-end"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (url.trim()) runScan.mutate();
-              }}
-            >
-              <div className="md:col-span-12">
-                <FormError error={runScan.error} />
-              </div>
-              <Field id="scan-url" label="Live website URL" className="md:col-span-7">
-                <Input
-                  placeholder="https://shop.example.com"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                />
+            <form className="grid gap-3 md:grid-cols-12 md:items-end" onSubmit={(e) => { e.preventDefault(); if (selectedRequestId) runScan.mutate(); }}>
+              <div className="md:col-span-12"><FormError error={runScan.error} /><FormError error={approvedSites.error} /></div>
+              <Field id="approved-site" label="Approved website" className="md:col-span-7">
+                <select className="h-10 w-full rounded-md border border-border bg-bg px-3 text-sm" value={selectedRequestId} onChange={(e)=>setSelectedRequestId(e.target.value)} required>
+                  <option value="">Select an approved website</option>
+                  {approvedSites.data?.items.map((site)=><option key={site.requestId} value={site.requestId}>{site.companyName} — {site.websiteUrl}</option>)}
+                </select>
               </Field>
               <Field id="scan-pages" label="Max pages (1–30)" className="md:col-span-2">
-                <Input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={maxPages}
-                  onChange={(e) => setMaxPages(Number(e.target.value))}
-                />
+                <Input type="number" min={1} max={30} value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value))} />
               </Field>
               <Field id="scan-depth" label="Max depth (0–4)" className="md:col-span-1">
-                <Input
-                  type="number"
-                  min={0}
-                  max={4}
-                  value={maxDepth}
-                  onChange={(e) => setMaxDepth(Number(e.target.value))}
-                />
+                <Input type="number" min={0} max={4} value={maxDepth} onChange={(e) => setMaxDepth(Number(e.target.value))} />
               </Field>
               <div className="md:col-span-2">
-                <Button type="submit" className="w-full" loading={runScan.isPending} disabled={!url.trim()}>
-                  <Search /> Crawl &amp; Inspect
+                <Button type="submit" className="w-full" loading={runScan.isPending} disabled={!selectedRequestId || runScan.isPending || !approvedSites.data?.items.length}>
+                  <Search /> Start passive scan
                 </Button>
               </div>
+              {!approvedSites.isLoading && !approvedSites.isError && !approvedSites.data?.items.length && <p className="text-sm text-muted md:col-span-12">No active approved websites are available. Ask a platform administrator to review the client's email documents and approve a website first.</p>}
             </form>
           </CardContent>
         </Card>
@@ -137,7 +124,7 @@ export default function WebsiteScannerPage() {
           ) : listQuery.isError ? (
             <ErrorState error={listQuery.error} onRetry={() => listQuery.refetch()} />
           ) : !listQuery.data?.items.length ? (
-            <EmptyState icon={Globe} title="No scans yet" description="Enter your company website URL above to generate a security report." />
+            <EmptyState icon={Globe} title="No scans yet" description="A platform administrator must add and approve a website before a scan can be started." />
           ) : (
             <div className="divide-y divide-border">
               {listQuery.data.items.map((item) => (
@@ -171,7 +158,7 @@ export default function WebsiteScannerPage() {
             </Card>
           ) : !activeScan ? (
             <Card>
-              <EmptyState icon={Globe} title="Select or run a website scan" description="Full page-by-page crawl inventory, API discovery, and frontend source findings appear here." />
+              <EmptyState icon={Globe} title="Select an approved website scan" description="Only websites with an active administrator-approved authorization are eligible for scanning." />
             </Card>
           ) : activeScan.status === 'FAILED' ? (
             <Card>
