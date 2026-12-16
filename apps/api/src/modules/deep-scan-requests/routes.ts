@@ -9,8 +9,6 @@ import { tenant } from '../../lib/context';
 import { forbidden, notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
-import { runSafeSqlInjectionAssessment } from './sql-injection';
-import { logger } from '../../lib/logger';
 import { publicScanLimiter } from '../../middleware/rate-limit';
 
 export const deepScanRequestsRouter = Router();
@@ -128,24 +126,16 @@ deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requir
   if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'This request is not approved or its access window has expired');
   }
-  const running = await prisma.$queryRawUnsafe<Array<{ count: bigint }>>(
-    'SELECT COUNT(*)::bigint AS count FROM "DeepScanRun" WHERE "requestId"=$1::uuid AND "status"=\'RUNNING\'', request.id,
-  );
-  if (Number(running[0]?.count ?? 0) >= 1) throw unprocessable('DEEP_SCAN_ALREADY_RUNNING', 'A deep scan is already running for this request');
-  if (!request.approvedModules?.includes('SQL_INJECTION_SAFE')) {
-    throw unprocessable('MODULE_NOT_APPROVED', 'SQL injection testing was not included in the approved modules');
-  }
   const id = randomUUID();
-  await prisma.$executeRawUnsafe(
-    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status") VALUES ($1::uuid,$2::uuid,$3::uuid,\'RUNNING\')',
+  const queued = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status") VALUES ($1::uuid,$2::uuid,$3::uuid,\'QUEUED\') ON CONFLICT DO NOTHING RETURNING "id"',
     id, request.id, org.id,
   );
-  await audit(req, { action: 'deepscan.run.started', entityType: 'DeepScanRun', entityId: id, metadata: { requestId: request.id, websiteHost: request.websiteHost } });
-  runDeepScanInBackground(id, request.id, org.id, request.websiteUrl, request.approvedScope ?? [request.websiteHost]).catch((error) => {
-    logger.error({ err: error, runId: id }, 'deep scan execution failed');
-  });
-  res.status(202).json({ run: { id, status: 'RUNNING' } });
-});
+  if (!queued[0]) {
+    throw unprocessable('DEEP_SCAN_ALREADY_RUNNING', 'A scan is already queued or running for this request');
+  }
+  await audit(req, { action: 'deepscan.run.queued', entityType: 'DeepScanRun', entityId: id, metadata: { requestId: request.id, websiteHost: request.websiteHost } });
+  res.status(202).json({ run: { id, status: 'QUEUED' } });
 
 async function runDeepScanInBackground(runId: string, requestId: string, organizationId: string, websiteUrl: string, approvedScope: string[]) {
   try {
