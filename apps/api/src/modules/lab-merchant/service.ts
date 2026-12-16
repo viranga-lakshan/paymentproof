@@ -161,7 +161,7 @@ export async function attemptMarkPaid(merchant: LabMerchant, order: LabOrder, si
 }
 
 function webhookPayload(orderId: string, signal: PaymentSignal) {
-  return { orderId, type: signal.claimedStatus, amountCents: signal.claimedAmountCents, currency: signal.claimedCurrency, transactionId: signal.transactionId };
+  return { orderId, eventId: signal.eventId, type: signal.claimedStatus, amountCents: signal.claimedAmountCents, currency: signal.claimedCurrency, transactionId: signal.transactionId };
 }
 
 /**
