@@ -44,6 +44,7 @@ interface NavItem {
   permission?: Permission;
   /** Modules arriving in a later phase are shown as roadmap entries, not links. */
   phase?: number;
+  platformAdmin?: boolean;
 }
 
 const NAV: Array<{ heading: string; items: NavItem[] }> = [
@@ -54,6 +55,7 @@ const NAV: Array<{ heading: string; items: NavItem[] }> = [
       { label: 'Targets', href: '/targets', icon: Target, permission: 'target.view' },
       { label: 'Assessments', href: '/assessments', icon: ClipboardCheck, permission: 'assessment.view' },
       { label: 'Website Scanner', href: '/scanner', icon: Globe, permission: 'publicscan.view' },
+      { label: 'Deep Scan Access', href: '/deep-scans', icon: ShieldCheck, permission: 'publicscan.create' },
       { label: 'Payment Security', href: '/payment-security', icon: CreditCard, phase: 5 },
       { label: 'API Security', href: '/api-security', icon: Network, phase: 5 },
       { label: 'Payment Logic Tests', href: '/payment-logic', icon: FlaskConical, phase: 4 },
@@ -72,6 +74,7 @@ const NAV: Array<{ heading: string; items: NavItem[] }> = [
     heading: 'Administration',
     items: [
       { label: 'Organizations', href: '/organizations', icon: Building2 },
+      { label: 'Deep Scan Reviews', href: '/admin/deep-scans', icon: ClipboardCheck, platformAdmin: true },
       { label: 'Team Members', href: '/team', icon: Users, permission: 'team.view' },
       { label: 'Audit Logs', href: '/audit-logs', icon: ScrollText, permission: 'audit.view' },
       { label: 'Settings', href: '/settings', icon: Settings },
@@ -158,7 +161,7 @@ function Frame({ children }: { children: React.ReactNode }) {
 
 function Sidebar() {
   const pathname = usePathname();
-  const { can } = useSession();
+  const { can, me } = useSession();
   return (
     <nav className="flex-1 overflow-y-auto px-3 pb-6">
       {NAV.map((section) => (
@@ -166,7 +169,7 @@ function Sidebar() {
           <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-faint">{section.heading}</p>
           <ul className="space-y-0.5">
             {section.items
-              .filter((item) => !item.permission || can(item.permission))
+              .filter((item) => (!item.permission || can(item.permission)) && (!item.platformAdmin || me.user.platformRole === 'SUPER_ADMIN'))
               .map((item) => {
                 const Icon = item.icon;
                 if (item.phase) {
