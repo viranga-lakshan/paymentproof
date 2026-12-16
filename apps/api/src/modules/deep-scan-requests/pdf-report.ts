@@ -59,28 +59,37 @@ export function renderAssessmentPdf(input: {
     }
     wrapped.push(rest);
   }
-  const pageLines = wrapped.slice(0, 48);
-  const commands = ['BT', '/F1 9 Tf', '48 790 Td', '12 TL'];
-  for (const line of pageLines) commands.push(`(${pdfEscape(line)}) Tj`, 'T*');
-  commands.push('ET');
-  const stream = commands.join('\n');
-  const objects = [
+  const pageChunks: string[][] = [];
+  for (let index = 0; index < wrapped.length; index += 48) {
+    pageChunks.push(wrapped.slice(index, index + 48));
+  }
+  if (pageChunks.length === 0) pageChunks.push([]);
+
+  const objects: string[] = [
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Pages /Kids [' + pageChunks.map((_, index) => String(4 + index * 2) + ' 0 R').join(' ') + '] /Count ' + pageChunks.length + ' >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    `<< /Length ${Buffer.byteLength(stream, 'ascii')} >>\nstream\n${stream}\nendstream`,
   ];
+  for (let index = 0; index < pageChunks.length; index++) {
+    const pageNumber = 4 + index * 2;
+    const contentNumber = pageNumber + 1;
+    const commands = ['BT', '/F1 9 Tf', '48 790 Td', '12 TL'];
+    for (const line of pageChunks[index]!) commands.push('(' + pdfEscape(line) + ') Tj', 'T*');
+    commands.push('ET');
+    const stream = commands.join('\n');
+    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ' + contentNumber + ' 0 R >>');
+    objects.push('<< /Length ' + Buffer.byteLength(stream, 'ascii') + ' >>\nstream\n' + stream + '\nendstream');
+  }
   let pdf = '%PDF-1.4\n';
   const offsets = [0];
-  for (let i = 0; i < objects.length; i++) {
+  for (let index = 0; index < objects.length; index++) {
     offsets.push(Buffer.byteLength(pdf, 'ascii'));
-    pdf += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
+    pdf += String(index + 1) + ' 0 obj\n' + objects[index] + '\nendobj\n';
   }
   const xrefOffset = Buffer.byteLength(pdf, 'ascii');
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const offset of offsets.slice(1)) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  pdf += 'xref\n0 ' + (objects.length + 1) + '\n0000000000 65535 f \n';
+  for (const offset of offsets.slice(1)) pdf += String(offset).padStart(10, '0') + ' 00000 n \n';
+  pdf += 'trailer\n<< /Size ' + (objects.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xrefOffset + '\n%%EOF';
   const bytes = Buffer.from(pdf, 'ascii');
   return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
