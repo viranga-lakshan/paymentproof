@@ -107,7 +107,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
 deepScanRequestsRouter.get('/runs', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
   const runs = await prisma.$queryRawUnsafe<Array<Record<string, unknown>>>(
-    'SELECT "id","requestId","status","results","error","startedAt","completedAt" FROM "DeepScanRun" WHERE "organizationId"=$1::uuid ORDER BY "startedAt" DESC LIMIT 50',
+    'SELECT "id","requestId","status","results","error","startedAt","completedAt","retestOfRunId" FROM "DeepScanRun" WHERE "organizationId"=$1::uuid ORDER BY "startedAt" DESC LIMIT 50',
     org.id,
   );
   res.json({ items: runs });
@@ -120,10 +120,47 @@ deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermis
   );
   if (!owned[0]) throw notFound('Deep scan request');
   const runs = await prisma.$queryRawUnsafe<Array<Record<string, unknown>>>(
-    'SELECT "id","status","results","error","startedAt","completedAt" FROM "DeepScanRun" WHERE "requestId"=$1::uuid AND "organizationId"=$2::uuid ORDER BY "startedAt" DESC LIMIT 50',
+    'SELECT "id","status","results","error","startedAt","completedAt","retestOfRunId" FROM "DeepScanRun" WHERE "requestId"=$1::uuid AND "organizationId"=$2::uuid ORDER BY "startedAt" DESC LIMIT 50',
     req.params.id, org.id,
   );
   res.json({ items: runs });
+});
+
+deepScanRequestsRouter.post('/runs/:runId/retest', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
+  const { org } = tenant(req);
+  const previousRuns = await prisma.$queryRawUnsafe<Array<{ id: string; requestId: string; status: string }>>(
+    'SELECT "id","requestId","status" FROM "DeepScanRun" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
+    req.params.runId, org.id,
+  );
+  const previous = previousRuns[0];
+  if (!previous) throw notFound('Previous assessment run');
+  if (previous.status !== 'COMPLETED') {
+    throw unprocessable('RETEST_REQUIRES_COMPLETED_RUN', 'Only a completed assessment can be retested');
+  }
+  const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
+    'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1',
+    previous.requestId, org.id,
+  );
+  const request = requests[0];
+  if (!request || request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
+    throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'Retesting requires current, unexpired administrator approval');
+  }
+  if (!request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE'].includes(module))) {
+    throw unprocessable('MODULE_NOT_APPROVED', 'No supported active verification module remains approved');
+  }
+  const id = randomUUID();
+  const queued = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status","retestOfRunId") VALUES ($1::uuid,$2::uuid,$3::uuid,\'QUEUED\',$4::uuid) ON CONFLICT DO NOTHING RETURNING "id"',
+    id, request.id, org.id, previous.id,
+  );
+  if (!queued[0]) throw unprocessable('DEEP_SCAN_ALREADY_RUNNING', 'A scan is already queued or running for this request');
+  await audit(req, {
+    action: 'deepscan.retest.queued',
+    entityType: 'DeepScanRun',
+    entityId: id,
+    metadata: { requestId: request.id, retestOfRunId: previous.id, websiteHost: request.websiteHost },
+  });
+  res.status(202).json({ run: { id, status: 'QUEUED', retestOfRunId: previous.id } });
 });
 
 deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
