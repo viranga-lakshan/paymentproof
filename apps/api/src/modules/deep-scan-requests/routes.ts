@@ -12,7 +12,7 @@ import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../mi
 import { publicScanLimiter } from '../../middleware/rate-limit';
 
 export const deepScanRequestsRouter = Router();
-const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL'] as const;
+const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE'] as const;
 const approvalSchema = z.object({
   documentsReceived: z.literal(true),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
@@ -75,6 +75,7 @@ const adminCreateSchema = z.object({
   websiteUrl: httpUrlSchema,
   documentReference: z.string().trim().max(500).optional(),
   includeSqlInjection: z.boolean().default(false),
+  includeReflectedXss: z.boolean().default(false),
 });
 
 deepScanRequestsRouter.get('/admin/organizations', requireAuth(), requirePlatformAdmin, async (_req, res) => {
@@ -93,7 +94,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
   if (!organization) throw notFound('Organization');
   const websiteHost = hostOf(input.websiteUrl);
   const id = randomUUID();
-  const requestedModules = input.includeSqlInjection ? ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE'] : ['PASSIVE_WEBSITE_SCAN'];
+  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : [])];
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11) RETURNING *',
     id, input.organizationId, user.id, input.companyName, input.contactName, input.contactEmail,
@@ -135,8 +136,8 @@ deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requir
   if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'This request is not approved or its access window has expired');
   }
-  if (!request.approvedModules?.includes('SQL_INJECTION_SAFE')) {
-    throw unprocessable('MODULE_NOT_APPROVED', 'SQL injection testing was not included in the approved modules');
+  if (!request.approvedModules?.some((module) => ['SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE'].includes(module))) {
+    throw unprocessable('MODULE_NOT_APPROVED', 'No supported active verification module was included in the approved modules');
   }
 
   // The partial unique index and ON CONFLICT make this safe under concurrent
@@ -173,7 +174,7 @@ deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatform
   const approvedScope = safeScope(input.approvedScope, request.websiteHost);
   if (!approvedScope.includes(request.websiteHost)) throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the submitted website host');
   const approvedModules = [...new Set(input.approvedModules)];
-  if (approvedModules.some((m) => !['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE'].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
+  if (approvedModules.some((m) => !['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE'].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
   if (approvedModules.some((m) => !request.requestedModules.includes(m))) throw unprocessable('MODULE_SCOPE_MISMATCH', 'Only requested modules can be approved');
   const now = new Date();
   const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
