@@ -8,10 +8,12 @@ import { csrfProtection, notFoundHandler, requestContext } from './middleware/co
 import { errorHandler } from './middleware/error-handler';
 import { globalLimiter } from './middleware/rate-limit';
 import { auditRouter } from './modules/audit/routes';
+import { apiSecurityLabRouter } from './modules/api-security-lab/routes';
 import { authRouter } from './modules/auth/routes';
 import { dashboardRouter } from './modules/dashboard/routes';
 import { deepScanRequestsRouter } from './modules/deep-scan-requests/routes';
 import { organizationsRouter } from './modules/organizations/routes';
+import { paymentLabRouter } from './modules/payment-lab/routes';
 import { publicScanRouter } from './modules/public-scan/routes';
 import { usersRouter } from './modules/users/routes';
 
@@ -58,6 +60,8 @@ export function createApp(): Express {
   v1.use('/users', usersRouter);
   v1.use('/organizations', organizationsRouter);
   v1.use('/public-scans', publicScanRouter);
+  v1.use('/payment-lab', paymentLabRouter);
+  v1.use('/api-security-lab', apiSecurityLabRouter);
   v1.use('/deep-scan-requests', deepScanRequestsRouter);
   v1.use('/audit-logs', auditRouter);
   v1.use('/dashboard', dashboardRouter);
