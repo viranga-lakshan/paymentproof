@@ -20,7 +20,6 @@ import {
   Settings,
   ShieldCheck,
   Sun,
-  Target,
   Users,
   X,
   type LucideIcon,
@@ -52,8 +51,6 @@ const NAV: Array<{ heading: string; items: NavItem[] }> = [
     heading: 'Assess',
     items: [
       { label: 'Overview', href: '/overview', icon: LayoutDashboard },
-      { label: 'Targets', href: '/targets', icon: Target, permission: 'target.view' },
-      { label: 'Assessments', href: '/assessments', icon: ClipboardCheck, permission: 'assessment.view' },
       { label: 'Website Scanner', href: '/scanner', icon: Globe, permission: 'publicscan.view' },
       { label: 'Deep Scan Access', href: '/deep-scans', icon: ShieldCheck, permission: 'publicscan.create' },
       { label: 'Payment Security', href: '/payment-security', icon: CreditCard, phase: 5 },
