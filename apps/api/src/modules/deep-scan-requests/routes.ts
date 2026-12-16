@@ -108,7 +108,7 @@ deepScanRequestsRouter.get('/:id/runs', requireAuth(), requireOrg, requirePermis
 });
 
 deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requireOrg, requirePermission('publicscan.create'), async (req, res) => {
-  const { user, org } = tenant(req);
+  const { org } = tenant(req);
   const requests = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
     'SELECT * FROM "DeepScanRequest" WHERE "id"=$1::uuid AND "organizationId"=$2::uuid LIMIT 1', req.params.id, org.id,
   );
