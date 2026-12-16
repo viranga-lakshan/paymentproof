@@ -38,6 +38,7 @@ type SqlRunResult = {
   tested: Array<Record<string, string | number>>;
   findings: SqlFinding[];
   callbackIds?: string[];
+  findingDelta?: { new: string[]; persistent: string[]; resolved: string[] };
 };
 
 type DeepScanRun = {
@@ -49,6 +50,7 @@ type DeepScanRun = {
   startedAt: string;
   completedAt: string | null;
   retestOfRunId?: string | null;
+  ssrfCallbacks?: Array<{ id: string; hitCount: number; firstSeenAt: string | null; lastSeenAt: string | null; expiresAt: string }>;
 };
 
 function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
@@ -189,6 +191,18 @@ export default function DeepScanAccessPage() {
                               <p className="text-xs text-muted">{run.results.scopeNote}</p>
                               {run.results.callbackIds && run.results.callbackIds.length > 0 && (
                                 <p className="text-xs text-muted">SSRF callback token(s) registered: {run.results.callbackIds.join(', ')}. Callback observations may arrive asynchronously.</p>
+                              )}
+                              {run.ssrfCallbacks && run.ssrfCallbacks.length > 0 && (
+                                <div className="rounded-md bg-surface-2 p-3 text-xs">
+                                  <strong>SSRF callback observations</strong>
+                                  {run.ssrfCallbacks.map((callback) => <p key={callback.id} className="mt-1">Callback {callback.id.slice(0, 8)} · {callback.hitCount} hit(s) · {callback.lastSeenAt ? new Date(callback.lastSeenAt).toLocaleString() : 'No callback received yet'}</p>)}
+                                </div>
+                              )}
+                              {run.results.findingDelta && (
+                                <div className="rounded-md bg-surface-2 p-3 text-xs">
+                                  <strong>Retest comparison</strong>
+                                  <p className="mt-1">New: {run.results.findingDelta.new.join(', ') || 'None'} · Persistent: {run.results.findingDelta.persistent.join(', ') || 'None'} · Resolved: {run.results.findingDelta.resolved.join(', ') || 'None'}</p>
+                                </div>
                               )}
                               {run.results.findings.length === 0 ? (
                                 <p className="text-sm text-muted">No SQL injection indicators were observed in the eligible parameters. This does not prove the application is free of SQL injection.</p>
