@@ -154,10 +154,36 @@ export function headersModule(headers: Record<string, string | string[]>): ScanM
       findings.push({ code: check.code, title: check.title, severity: check.severity, confidence: 'observed', description: `The response did not include the "${check.header}" header.`, recommendation: check.recommendation });
     }
   }
+  const hsts = String(lower.get('strict-transport-security') ?? '');
+  if (hsts) {
+    const maxAge = hsts.match(/(?:^|;)\\s*max-age\\s*=\\s*(\\d+)/i);
+    const seconds = maxAge ? Number(maxAge[1]) : 0;
+    if (!maxAge || seconds < 15_552_000) {
+      findings.push({
+        code: 'WEAK_HSTS_MAX_AGE',
+        title: 'HSTS max-age is missing or shorter than six months',
+        severity: 'MEDIUM',
+        confidence: 'observed',
+        description: 'The Strict-Transport-Security header does not advertise a max-age of at least 15,552,000 seconds.',
+        recommendation: 'After confirming HTTPS works across the domain, configure HSTS with max-age=31536000. Add includeSubDomains only after verifying every subdomain supports HTTPS.',
+        evidence: { maxAgeSeconds: maxAge ? seconds : null },
+      });
+    }
+  }
   const csp = String(lower.get('content-security-policy') ?? '');
   const scriptDirective = csp.split(';').map((part) => part.trim()).find((part) => /^script-src(?:\s|$)/i.test(part))
     ?? csp.split(';').map((part) => part.trim()).find((part) => /^default-src(?:\s|$)/i.test(part))
     ?? '';
+  if (csp && !scriptDirective) {
+    findings.push({
+      code: 'CSP_MISSING_SCRIPT_POLICY',
+      title: 'CSP does not define a script-src or default-src directive',
+      severity: 'MEDIUM',
+      confidence: 'observed',
+      description: 'A Content-Security-Policy header exists, but no script-src or default-src directive was observed. The policy therefore does not provide an explicit script source restriction.',
+      recommendation: 'Define a restrictive script-src directive using trusted origins, nonces or hashes. Avoid broad wildcard sources and unsafe-inline/unsafe-eval.',
+    });
+  }
   if (/'unsafe-eval'/i.test(scriptDirective)) {
     findings.push({
       code: 'CSP_UNSAFE_EVAL',
@@ -256,6 +282,8 @@ export async function dnsModule(host: string): Promise<ScanModule> {
     ['mx', () => dns.resolveMx(host)],
     ['ns', () => dns.resolveNs(host)],
     ['txt', () => dns.resolveTxt(host)],
+    // DMARC is published at _dmarc.<domain>, not at the apex TXT name.
+    ['dmarc', () => dns.resolveTxt(`_dmarc.${host}`)],
   ];
   for (const [key, fn] of lookups) {
     try {
@@ -265,8 +293,43 @@ export async function dnsModule(host: string): Promise<ScanModule> {
     }
   }
   const txt = (data.txt as string[][]) ?? [];
-  const hasSpf = txt.some((r) => r.join('').toLowerCase().startsWith('v=spf1'));
-  const hasDmarc = txt.some((r) => r.join('').toLowerCase().startsWith('v=dmarc1'));
+  const dmarc = (data.dmarc as string[][]) ?? [];
+  const spfRecords = txt.map((r) => r.join('').trim()).filter((r) => /^v=spf1\\b/i.test(r));
+  const dmarcRecords = dmarc.map((r) => r.join('').trim()).filter((r) => /^v=dmarc1\\b/i.test(r));
+  const hasSpf = spfRecords.length > 0;
+  const hasDmarc = dmarcRecords.length > 0;
+  if (spfRecords.length > 1) {
+    findings.push({
+      code: 'MULTIPLE_SPF_RECORDS',
+      title: 'Multiple SPF records were published',
+      severity: 'MEDIUM',
+      confidence: 'observed',
+      description: 'More than one SPF policy was found in the domain TXT records. Multiple SPF records can cause SPF PermError and undermine sender validation.',
+      recommendation: 'Merge authorized sending services into one SPF record and remove duplicate SPF TXT records.',
+      evidence: { recordCount: spfRecords.length },
+    });
+  }
+  if (spfRecords.some((r) => /\\+all(?:\\s|$)/i.test(r))) {
+    findings.push({
+      code: 'SPF_PERMISSIVE_ALL',
+      title: 'SPF policy ends with +all',
+      severity: 'HIGH',
+      confidence: 'observed',
+      description: 'At least one published SPF record uses +all, which authorizes any sender rather than restricting sending hosts.',
+      recommendation: 'Replace +all with an appropriate restrictive qualifier such as ~all during rollout or -all once all legitimate senders are included.',
+    });
+  }
+  if (hasDmarc && dmarcRecords.some((r) => /(?:^|;)\\s*p\\s*=\\s*none(?:;|$)/i.test(r))) {
+    findings.push({
+      code: 'DMARC_MONITOR_ONLY',
+      title: 'DMARC policy is monitoring-only',
+      severity: 'LOW',
+      confidence: 'observed',
+      description: 'The published DMARC policy uses p=none and therefore requests reporting without asking receivers to quarantine or reject failing messages.',
+      recommendation: 'Review aggregate reports, align legitimate sending services, then consider moving to p=quarantine or p=reject with a staged rollout.',
+      evidence: { policy: 'none' },
+    });
+  }
   if (!hasSpf) {
     findings.push({ code: 'NO_SPF', title: 'No SPF record found', severity: 'LOW', confidence: 'observed', description: 'No SPF TXT record was found for this domain.', recommendation: 'Publish an SPF record to reduce email spoofing of this domain.' });
   }
