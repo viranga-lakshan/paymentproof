@@ -15,17 +15,19 @@ PaymentProof is a website security assessment platform for software development 
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Monorepo, API, database, auth (sessions, MFA, lockout), organizations, RBAC, dashboard foundation | **Done, tested** |
-| 2 | Targets, domain verification, authorization records, assessment scope & lifecycle | **Done, tested** |
-| 3 | Public website scanner (HTTP, TLS, headers, cookies, JS inventory, checkout, provider detection) | Implemented baseline; durable worker queue remains planned |
-| 4 | Payment research lab (demo store, mock gateway, mock warehouse, PP-001…PP-012) | Planned |
-| 5 | Payment security engine, provider adapters (mock, Stripe test, PayHere sandbox) | Planned |
-| 6 | Evidence center, findings, risk scoring, PDF/JSON/CSV reports | Planned |
-| 7 | Notifications, invitations, API keys, subscription plans | Planned |
-| 8 | Hardening: Redis rate-limit store, nonce CSP, ESLint, extended regression suite | Planned |
+| 1 | Monorepo, API, database, auth (sessions, MFA, lockout), organizations, RBAC, dashboard foundation | Existing foundation |
+| 2 | Targets, domain verification, authorization records, assessment scope & lifecycle | Existing foundation; manual website intake is separate |
+| 3 | Public website scanner (HTTP, TLS, headers, cookies, JS inventory, crawl, public API discovery) | Implemented passive baseline; durable worker queue remains outstanding |
+| 4 | Payment research lab (synthetic merchant, orders, webhook events, PP-001…PP-012) | Synthetic lab implemented; PP-010 and PP-011 remain skipped |
+| 5 | Payment security engine and provider adapters | Mock payment checks implemented and hardened; real Stripe/PayHere provider adapters are not implemented |
+| 6 | Evidence center, findings, risk scoring, PDF/JSON/CSV reports | Existing findings/evidence foundation; browser print is available; managed report generation and retest history remain outstanding |
+| 7 | Notifications, invitations, API keys, subscription plans | Existing schema/foundation; end-to-end workflows require further implementation |
+| 8 | Hardening: Redis rate-limit store, CSP, lint and regression coverage | In progress; validation has not been run for the current branch changes |
 | 9 | Production deployment, monitoring (OpenTelemetry), backups | Partially scaffolded (Dockerfiles, Compose, Nginx, CI) |
 
 The public Website Scanner is available from the dashboard and runs independently of target registration, domain verification, and target approval. Deep payment assessments remain a separate controlled workflow; unfinished modules are labelled by phase.
+
+Recent security-engine improvements on this branch include stricter HSTS/CSP posture checks, correct DMARC lookup at `_dmarc.<domain>`, SPF duplicate/permissive-policy indicators, heuristic same-asset XSS source/sink correlation, and atomic mock payment settlement with database-backed event and transaction uniqueness. These are static/code changes only; no tests, builds, or live target scans have been run for this update.
 
 ## Quick start (no Docker)
 
