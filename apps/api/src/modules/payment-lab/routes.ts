@@ -3,7 +3,6 @@ import { Router } from 'express';
 import { audit } from '../../lib/audit';
 import { tenant } from '../../lib/context';
 import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../middleware/auth';
-import { notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import { z } from 'zod';
 import { ensureLabMerchant, resetLabMerchant, setInsecureMode } from '../lab-merchant/service';
