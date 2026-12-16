@@ -11,7 +11,7 @@ type ReflectionFinding = {
   evidence: Record<string, string | number | boolean>;
 };
 
-const SENSITIVE_PARAM = /^(token|access_token|refresh_token|auth|authorization|password|passwd|secret|api[_-]?key|key|signature|sig|session|sessionid|csrf|nonce|code)$/i;
+const SENSITIVE_PARAM = /^(token|access_token|refresh_token|auth|authorization|password|passwd|secret|api[_-]?key|key|signature|sig|session|sessionid|csrf|nonce|code)$/i;\nconst SIDE_EFFECT_PARAM = /^(action|approve|cancel|checkout|confirm|delete|execute|logout|order|payment|purchase|remove|reset|revoke|send|submit|transfer|unsubscribe)$/i;
 const MAX_CANDIDATES = 4;
 const MAX_PARAMETERS = 5;
 const MAX_BODY_BYTES = 256 * 1024;
@@ -64,7 +64,7 @@ export async function runSafeReflectedXssAssessment(targetUrl: string, approvedS
   for (const candidate of [...candidates.values()].slice(0, MAX_CANDIDATES)) {
     for (const [parameter] of candidate.searchParams.entries()) {
       if (testedParameters >= MAX_PARAMETERS) break;
-      if (SENSITIVE_PARAM.test(parameter)) continue;
+      if (SENSITIVE_PARAM.test(parameter) || SIDE_EFFECT_PARAM.test(parameter)) continue;
       testedParameters += 1;
       const marker = `ppxss_${randomUUID().replaceAll('-', '')}`;
       const inertPayload = `${marker}"'><ppxssprobe data-ppxss="${marker}">${marker}</ppxssprobe>`;
@@ -92,12 +92,12 @@ export async function runSafeReflectedXssAssessment(targetUrl: string, approvedS
         if (rawCustomElement) {
           findings.push({
             code: 'XSS_RAW_HTML_REFLECTION',
-            title: 'Untrusted input reflected as raw HTML markup',
+            title: 'Potential unsafe raw HTML reflection',
             severity: 'MEDIUM',
             confidence: 'HIGH',
-            description: 'The inert custom-element probe was returned as an actual HTML element in the response. This demonstrates an unsafe HTML reflection context, but no script was executed and this is not proof of executable XSS.',
+            description: 'The exact inert custom-element markup string was returned unescaped in the HTML response. This is evidence of raw HTML reflection, but it may occur in a non-rendering context; no script was executed and this is not proof of executable XSS.',
             recommendation: 'Apply context-aware output encoding. Render untrusted values as text, avoid HTML string concatenation, and use a maintained HTML sanitizer only where HTML input is a required feature. Confirm the exact sink with an authorized code review or isolated staging test.',
-            evidence: { url: safeUrl, parameter, status: response.status, markerReflected: true, rawCustomElementObserved: true },
+            evidence: { url: safeUrl, parameter, status: response.status, markerReflected: true, rawMarkupStringObserved: true },
           });
         } else if (reflected && !encodedTag) {
           tested.push({ url: safeUrl, parameter, result: 'Marker reflected; no raw custom element observed', status: response.status });
