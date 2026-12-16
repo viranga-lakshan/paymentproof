@@ -126,6 +126,65 @@ deepScanRequestsRouter.get('/runs', requireAuth(), requireOrg, requirePermission
   res.json({ items });
 });
 
+deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const userId = req.ctx.user!.id;
+  const rows = await prisma.$queryRawUnsafe<Array<{
+    id: string; requestId: string; status: string; results: unknown; completedAt: Date | null;
+    websiteHost: string; companyName: string;
+  }>>(
+    'SELECT r."id",r."requestId",r."status",r."results",r."completedAt",d."websiteHost",d."companyName" FROM "DeepScanRun" r JOIN "DeepScanRequest" d ON d."id"=r."requestId" WHERE r."id"=$1::uuid AND r."organizationId"=$2::uuid AND d."organizationId"=$2::uuid LIMIT 1',
+    req.params.runId, org.id,
+  );
+  const run = rows[0];
+  if (!run) throw notFound('Assessment run');
+  if (run.status !== 'COMPLETED' || !run.results || typeof run.results !== 'object') {
+    throw unprocessable('REPORT_NOT_READY', 'A completed assessment with stored results is required');
+  }
+  const result = run.results as Record<string, unknown>;
+  const findings = Array.isArray(result.findings)
+    ? result.findings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object').slice(0, 100)
+    : [];
+  const report = renderAssessmentPdf({
+    title: `Security Assessment - ${run.companyName}`,
+    generatedAt: run.completedAt ?? new Date(),
+    requestId: run.requestId,
+    runId: run.id,
+    host: run.websiteHost,
+    status: run.status,
+    summary: String(result.summary ?? 'Assessment completed; see finding list.'),
+    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.'),
+    findings,
+  });
+  const snapshot = {
+    requestId: run.requestId, runId: run.id, host: run.websiteHost, companyName: run.companyName,
+    completedAt: run.completedAt?.toISOString() ?? null, summary: String(result.summary ?? ''),
+    scopeNote: String(result.scopeNote ?? ''), findings, reportSha256: report.sha256,
+  };
+  const saved = await prisma.deepScanReport.create({
+    data: { id: randomUUID(), organizationId: org.id, runId: run.id, generatedById: userId, sha256: report.sha256, contentBytes: report.bytes, snapshot },
+    select: { id: true, sha256: true, createdAt: true },
+  });
+  await audit(req, { action: 'deepscan.report.generated', entityType: 'DeepScanReport', entityId: saved.id, organizationId: org.id, metadata: { runId: run.id, sha256: saved.sha256, immutableSnapshot: true } });
+  res.status(201).json({ report: saved });
+});
+
+deepScanRequestsRouter.get('/reports/:reportId.pdf', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const report = await prisma.deepScanReport.findFirst({
+    where: { id: req.params.reportId, organizationId: org.id },
+    select: { id: true, sha256: true, contentBytes: true, createdAt: true },
+  });
+  if (!report) throw notFound('Security report');
+  res.setHeader('content-type', 'application/pdf');
+  res.setHeader('content-disposition', `attachment; filename="paymentproof-report-${report.id}.pdf"`);
+  res.setHeader('content-length', String(report.contentBytes.length));
+  res.setHeader('x-report-sha256', report.sha256);
+  res.setHeader('x-report-created-at', report.createdAt.toISOString());
+  res.setHeader('cache-control', 'private, no-store');
+  res.status(200).send(Buffer.from(report.contentBytes));
+});
+
 deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
   const rows = await prisma.$queryRawUnsafe<Array<{
