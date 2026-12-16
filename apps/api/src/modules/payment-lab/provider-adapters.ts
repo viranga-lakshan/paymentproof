@@ -78,15 +78,12 @@ export function createPayHereSandboxCheckout(input: { orderId: string; amountCen
 export function verifyStripeWebhook(rawBody: Buffer, signatureHeader: string | undefined): { valid: boolean; event?: Record<string, unknown> } {
   const secret = config().STRIPE_WEBHOOK_SECRET;
   if (!secret || !signatureHeader) return { valid: false };
-  const parts = Object.fromEntries(signatureHeader.split(',').map((part) => {
-    const [key, value] = part.split('=', 2);
-    return [key, value];
-  }));
-  const timestamp = Number(parts.t);
-  const signature = parts.v1;
-  if (!Number.isFinite(timestamp) || !signature || Math.abs(Date.now() / 1000 - timestamp) > 300) return { valid: false };
+  const parts = signatureHeader.split(',').map((part) => part.trim().split('=', 2));
+  const timestamp = Number(parts.find(([key]) => key === 't')?.[1]);
+  const signatures = parts.filter(([key, value]) => key === 'v1' && value).map(([, value]) => value!);
+  if (!Number.isFinite(timestamp) || signatures.length === 0 || Math.abs(Date.now() / 1000 - timestamp) > 300) return { valid: false };
   const expected = createHmac('sha256', secret).update(`${timestamp}.`).update(rawBody).digest('hex');
-  if (!equalHex(expected, signature)) return { valid: false };
+  if (!signatures.some((signature) => equalHex(expected, signature))) return { valid: false };
   try { return { valid: true, event: JSON.parse(rawBody.toString('utf8')) as Record<string, unknown> }; }
   catch { return { valid: false }; }
 }
