@@ -42,6 +42,7 @@ export default function DeepScanAdminPage() {
   const [includeReflectedXss, setIncludeReflectedXss] = React.useState(false);
   const [includeSsrfCallback, setIncludeSsrfCallback] = React.useState(false);
   const [includeApiSecurity, setIncludeApiSecurity] = React.useState(false);
+  const [includeDatabaseMetadata, setIncludeDatabaseMetadata] = React.useState(false);
   const [notes, setNotes] = React.useState<Record<string,string>>({});
   const [scope, setScope] = React.useState<Record<string,string>>({});
   const [received, setReceived] = React.useState<Record<string,boolean>>({});
@@ -61,10 +62,10 @@ export default function DeepScanAdminPage() {
   const addWebsite = useMutation({
     mutationFn: () => api('/deep-scan-requests/admin', {
       method: 'POST', org: false,
-      body: { organizationId, companyName, contactName, contactEmail, websiteUrl, documentReference: documentReference || undefined, includeSqlInjection, includeReflectedXss, includeSsrfCallback, includeApiSecurity },
+      body: { organizationId, companyName, contactName, contactEmail, websiteUrl, documentReference: documentReference || undefined, includeSqlInjection, includeReflectedXss, includeSsrfCallback, includeApiSecurity, includeDatabaseMetadata },
     }),
     onSuccess: async () => {
-      setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl(''); setDocumentReference(''); setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false);
+      setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl(''); setDocumentReference(''); setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false); setIncludeDatabaseMetadata(false);
       await qc.invalidateQueries({ queryKey: ['platform-deep-scan-requests'] });
     },
   });
@@ -73,7 +74,7 @@ export default function DeepScanAdminPage() {
       method: 'POST', org: false, body: {
         documentsReceived: received[item.id] === true,
         approvedScope: (scope[item.id] || item.websiteHost).split(',').map((x) => x.trim()).filter(Boolean),
-        approvedModules: item.requestedModules.filter((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY'].includes(m)),
+        approvedModules: item.requestedModules.filter((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m)),
         reviewNotes, validityDays: 7,
       },
     }),
@@ -108,6 +109,7 @@ export default function DeepScanAdminPage() {
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeReflectedXss} onChange={(e)=>setIncludeReflectedXss(e.target.checked)}/> Also request safe reflected-input / HTML-context checks (inert non-executable payload only; requires separate scope approval).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSsrfCallback} onChange={(e)=>setIncludeSsrfCallback(e.target.checked)}/> Also request SSRF callback verification (GET-only URL parameters; sends only to our configured public HTTPS callback receiver; no internal/private address probing).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeApiSecurity} onChange={(e)=>setIncludeApiSecurity(e.target.checked)}/> Also request read-only API authentication/IDOR checks (requires two owner-provided least-privilege test identities and synthetic staging resource paths).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDatabaseMetadata} onChange={(e)=>setIncludeDatabaseMetadata(e.target.checked)}/> Also request read-only PostgreSQL metadata review (requires a dedicated read-only DB role, TLS connection and operator-allowlisted database host).</label>
             <div className="flex justify-end md:col-span-2"><Button type="submit" loading={addWebsite.isPending} disabled={!organizationId || !companyName.trim() || !contactName.trim() || !contactEmail.trim() || !websiteUrl.trim()}>Add to review queue</Button></div>
           </form>
         </CardContent>
