@@ -8,17 +8,20 @@ import { isLabHostAllowed } from '../../lib/network';
 import type { ScanModule } from '../../lib/scan-modules';
 import { runPublicScan } from '../public-scan/engine';
 import { deduplicateFindings, runAdvancedApiAndGraphqlAssessment, type AdvancedApiGraphqlResult } from './api-graphql-engine';
+import { isLikelyApiEndpoint, selectApiAuthzPaths } from './api-endpoint-selector';
 import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
+import { runAutomatedBrowserAssessment, type BrowserAssessmentResult } from './browser-engine';
 import { runDatabaseMetadataReview } from './database-metadata';
+import { runProductionPaymentSecurityAssessment, type PaymentSecurityAssessmentResult } from './payment-security-engine';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
-import { decryptApiAuthzConfig, decryptDbMetadataConfig } from './website-config';
+import { decryptApiAuthzConfig, decryptDbMetadataConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 
 type ModuleExecutionStatus = {
   module: string;
   label: string;
-  status: 'CONFIGURATION_MISSING' | 'READY' | 'RUNNING' | 'COMPLETED' | 'NOT_VERIFIED' | 'ERROR' | 'NOT_TESTED' | 'FAILED';
+  status: 'CONFIGURATION_MISSING' | 'READY' | 'RUNNING' | 'COMPLETED' | 'PARTIALLY_COMPLETED' | 'BLOCKED' | 'NOT_VERIFIED' | 'ERROR' | 'NOT_TESTED' | 'FAILED';
   summary: string;
   findingCount: number;
 };
@@ -121,6 +124,14 @@ export function startDeepScanWorker(): () => Promise<void> {
         const securityConfig = await prisma.websiteSecurityConfig.findUnique({ where: { requestId: job.requestId } });
         const approvedScope = (securityConfig?.approvedScope as string[] | undefined) ?? request.approvedScope ?? [request.websiteHost];
         const approvedModules = new Set(request.approvedModules ?? []);
+        let decryptedApiConfig: ApiAuthzStoredConfig | null = null;
+        if (securityConfig?.apiAuthzConfigured && securityConfig.apiAuthzConfigEnc) {
+          try {
+            decryptedApiConfig = decryptApiAuthzConfig(job.requestId, securityConfig.apiAuthzConfigEnc);
+          } catch {
+            decryptedApiConfig = null;
+          }
+        }
         const moduleStatuses: ModuleExecutionStatus[] = [];
         const summaries: string[] = [];
         const scopeNotes: string[] = [];
@@ -129,25 +140,101 @@ export function startDeepScanWorker(): () => Promise<void> {
         const rawFindings: Array<Record<string, unknown>> = [];
         const discoveredApiSet = new Set<string>();
         let passiveModules: ScanModule[] | undefined;
+        let browserAssessment: BrowserAssessmentResult | undefined;
         let apiGraphqlAssessment: Omit<AdvancedApiGraphqlResult, 'findings'> | undefined;
+        let paymentAssessment: Omit<PaymentSecurityAssessmentResult, 'findings'> | undefined;
+        let apiCheckTested: Array<{ check: string; path: string; status: number }> = [];
+        let apiCheckHasHtmlFallback = false;
+        let apiClaimsMeta: { accountAExpired?: boolean; accountBExpired?: boolean; distinctIdentities?: boolean } = {};
         let testedParameters = 0;
         let requestsSent = 0;
 
+        type ProgressStageStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'PARTIALLY_COMPLETED' | 'BLOCKED' | 'NOT_TESTED' | 'FAILED';
+        const liveProgress: Array<{ stage: string; label: string; status: ProgressStageStatus }> = [
+          { stage: 'browser_init', label: 'Browser initialization & auth', status: 'PENDING' },
+          { stage: 'website_discovery', label: 'Website discovery & page inspection', status: 'PENDING' },
+          { stage: 'network_capture', label: 'Network capture & API discovery', status: 'PENDING' },
+          { stage: 'api_assessment', label: 'REST API & GraphQL assessment', status: 'PENDING' },
+          { stage: 'payment_assessment', label: 'Payment & checkout assessment', status: 'PENDING' },
+          { stage: 'evidence_report', label: 'Evidence processing & report', status: 'PENDING' },
+          { stage: 'cleanup', label: 'Browser & session cleanup', status: 'PENDING' },
+        ];
+        const flushProgress = async (stage: string, status: ProgressStageStatus) => {
+          const item = liveProgress.find((s) => s.stage === stage);
+          if (item) item.status = status;
+          await prisma.$executeRawUnsafe(
+            `UPDATE "DeepScanRun" SET "results" = $1::jsonb WHERE "id" = $2::uuid AND "status" = 'RUNNING' AND "leaseToken" = $3::uuid`,
+            JSON.stringify({ liveProgress }),
+            job.id,
+            leaseToken,
+          ).catch(() => undefined);
+        };
+
+        // 0. Isolated Playwright Browser Assessment (Initialization, Auth, Hydration, Network Capture)
+        await flushProgress('browser_init', 'RUNNING');
+        try {
+          const allowPrivate = isLabHostAllowed(new URL(request.websiteUrl).hostname);
+          browserAssessment = await runAutomatedBrowserAssessment({
+            targetUrl: request.websiteUrl,
+            approvedScope,
+            allowPrivateNetworks: allowPrivate,
+            authConfig: decryptedApiConfig,
+            maxPages: 8,
+            timeoutMs: 25_000,
+          });
+          for (const ep of browserAssessment.discoveredApiEndpoints) {
+            if (isLikelyApiEndpoint(ep)) discoveredApiSet.add(ep);
+          }
+          for (const gq of browserAssessment.graphqlEndpoints) {
+            if (isLikelyApiEndpoint(gq)) discoveredApiSet.add(gq);
+          }
+          rawFindings.push(...browserAssessment.findings);
+          summaries.push(browserAssessment.summary);
+          await flushProgress('browser_init', browserAssessment.authStatus === 'MANUAL_INTERVENTION_REQUIRED' ? 'PARTIALLY_COMPLETED' : 'COMPLETED');
+          await flushProgress('network_capture', browserAssessment.status === 'FAILED' ? 'FAILED' : 'COMPLETED');
+          await flushProgress('cleanup', browserAssessment.cleanupCompleted ? 'COMPLETED' : 'FAILED');
+          moduleStatuses.push({
+            module: 'BROWSER_AUTOMATION_SAFE',
+            label: 'Automated Browser & Network Capture',
+            status: browserAssessment.status === 'FAILED' ? 'ERROR' : 'COMPLETED',
+            summary: browserAssessment.summary,
+            findingCount: browserAssessment.findings.length,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.slice(0, 240) : 'Browser assessment failed';
+          await flushProgress('browser_init', 'FAILED');
+          await flushProgress('cleanup', 'COMPLETED');
+          moduleStatuses.push({
+            module: 'BROWSER_AUTOMATION_SAFE',
+            label: 'Automated Browser & Network Capture',
+            status: 'ERROR',
+            summary: msg,
+            findingCount: 0,
+          });
+        }
+
         // 1. Passive Website Scan
+        await flushProgress('website_discovery', 'RUNNING');
         if (approvedModules.has('PASSIVE_WEBSITE_SCAN')) {
           try {
-            const passive = await runPublicScan(request.websiteUrl, { maxPages: 12, maxDepth: 2, allowedHostPatterns: approvedScope });
+            const passive = await runPublicScan(request.websiteUrl, { maxPages: 100, maxDepth: 3, allowedHostPatterns: approvedScope });
             passiveModules = passive.modules;
             for (const mod of passive.modules) {
               const data = mod.data as { apiDiscovery?: Array<{ endpoint?: unknown }>; discoveredApiRoutes?: unknown[] } | undefined;
               if (Array.isArray(data?.apiDiscovery)) {
                 for (const ep of data.apiDiscovery) {
-                  if (typeof ep?.endpoint === 'string' && ep.endpoint.startsWith('/')) discoveredApiSet.add(ep.endpoint.split('?')[0]!);
+                  if (typeof ep?.endpoint === 'string') {
+                    const clean = ep.endpoint.split('?')[0]!;
+                    if (isLikelyApiEndpoint(clean)) discoveredApiSet.add(clean);
+                  }
                 }
               }
               if (Array.isArray(data?.discoveredApiRoutes)) {
                 for (const r of data.discoveredApiRoutes) {
-                  if (typeof r === 'string' && r.startsWith('/')) discoveredApiSet.add(r.split('?')[0]!);
+                  if (typeof r === 'string') {
+                    const clean = r.split('?')[0]!;
+                    if (isLikelyApiEndpoint(clean)) discoveredApiSet.add(clean);
+                  }
                 }
               }
             }
@@ -179,6 +266,8 @@ export function startDeepScanWorker(): () => Promise<void> {
         }
 
         // 1b. Automated REST API & GraphQL Discovery + Unauthenticated/Bounded Security Engine
+        await flushProgress('website_discovery', 'COMPLETED');
+        await flushProgress('api_assessment', 'RUNNING');
         try {
           const apiPolicy = {
             allowedHostPatterns: approvedScope,
@@ -189,7 +278,9 @@ export function startDeepScanWorker(): () => Promise<void> {
             policy: apiPolicy,
             passiveModules,
           });
-          for (const inv of apiGraphql.inventory) discoveredApiSet.add(inv.endpoint);
+          for (const inv of apiGraphql.inventory) {
+            if (isLikelyApiEndpoint(inv.endpoint)) discoveredApiSet.add(inv.endpoint);
+          }
           rawFindings.push(...apiGraphql.findings);
           requestsSent += apiGraphql.requestsSent;
           summaries.push(
@@ -210,6 +301,47 @@ export function startDeepScanWorker(): () => Promise<void> {
           moduleStatuses.push({
             module: 'API_GRAPHQL_DISCOVERY_AND_AUDIT',
             label: 'Automated REST API & GraphQL Security',
+            status: 'ERROR',
+            summary: msg,
+            findingCount: 0,
+          });
+        }
+
+        // 1c. Production-Safe Authenticated Payment & E-commerce Security Assessment
+        await flushProgress('api_assessment', 'COMPLETED');
+        await flushProgress('payment_assessment', 'RUNNING');
+        try {
+          const paymentPolicy = {
+            allowedHostPatterns: approvedScope,
+            allowPrivateNetworks: isLabHostAllowed(new URL(request.websiteUrl).hostname),
+          };
+          const paymentRes = await runProductionPaymentSecurityAssessment({
+            scanId: job.id,
+            targetUrl: request.websiteUrl,
+            policy: paymentPolicy,
+            passiveModules,
+            discoveredEndpoints: [...discoveredApiSet],
+            browserProviders: browserAssessment?.paymentProvidersDetected,
+            authConfig: decryptedApiConfig,
+          });
+          rawFindings.push(...paymentRes.findings);
+          requestsSent += paymentRes.requestsSent;
+          summaries.push(paymentRes.summary);
+          scopeNotes.push(paymentRes.limitationsNote);
+          const { findings: _payFindings, ...paymentMeta } = paymentRes;
+          paymentAssessment = paymentMeta;
+          moduleStatuses.push({
+            module: 'PAYMENT_SECURITY_PRODUCTION',
+            label: 'Production Payment & Checkout Security',
+            status: paymentRes.circuitBreakerTripped ? 'ERROR' : 'COMPLETED',
+            summary: paymentRes.summary,
+            findingCount: paymentRes.findings.length,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.slice(0, 240) : 'Production payment assessment failed';
+          moduleStatuses.push({
+            module: 'PAYMENT_SECURITY_PRODUCTION',
+            label: 'Production Payment & Checkout Security',
             status: 'ERROR',
             summary: msg,
             findingCount: 0,
@@ -304,33 +436,39 @@ export function startDeepScanWorker(): () => Promise<void> {
           } else {
             try {
               const apiCfg = decryptApiAuthzConfig(job.requestId, securityConfig.apiAuthzConfigEnc);
-              const discovered = [...discoveredApiSet];
-              const autoAuthPath =
-                discovered.find((p) => /\/(me|user|account|profile|session|auth)\b/i.test(p)) ??
-                discovered[0] ??
-                '';
-              const autoResourcePath =
-                discovered.find((p) => /\/(order|orders|record|records|item|items|invoice|invoices|payment|payments|cart|tenant|profile|account)\b/i.test(p)) ??
-                discovered[Math.min(1, discovered.length - 1)] ??
-                '';
-              const unauthenticatedPath = apiCfg.unauthenticatedPath || autoAuthPath;
-              const ownerResourcePath = apiCfg.ownerResourcePath || autoResourcePath;
-              const crossTenantResourcePath = apiCfg.crossTenantResourcePath || autoResourcePath;
+              const browserLivePaths = (browserAssessment?.sanitizedHar ?? [])
+                .filter((h) => !h.blockedByGuard && h.status && h.status >= 200 && h.status < 404 && h.url.startsWith('/'))
+                .map((h) => h.url.split('?')[0]!)
+                .filter(isLikelyApiEndpoint);
+              const discovered = [...new Set([...browserLivePaths, ...discoveredApiSet])].filter(isLikelyApiEndpoint);
+              const selectedPaths = (!apiCfg.unauthenticatedPath || !apiCfg.ownerResourcePath || !apiCfg.crossTenantResourcePath)
+                ? await selectApiAuthzPaths(discovered, {
+                    slmBaseUrl: config().SLM_BASE_URL,
+                    slmModel: config().SLM_MODEL,
+                  })
+                : null;
+              const unauthenticatedPath = apiCfg.unauthenticatedPath || selectedPaths?.unauthenticatedPath || '';
+              const ownerResourcePath = apiCfg.ownerResourcePath || selectedPaths?.ownerResourcePath || '';
+              const crossTenantResourcePath = apiCfg.crossTenantResourcePath || selectedPaths?.crossTenantResourcePath || '';
 
-              if (!apiCfg.ownerBearerToken || !apiCfg.otherTenantBearerToken) {
+              const hasAuthA = Boolean(
+                apiCfg.ownerBearerToken ||
+                  (apiCfg.authType === 'BASIC' && apiCfg.accountAEmail && apiCfg.accountAPassword),
+              );
+              if (!hasAuthA) {
                 moduleStatuses.push({
                   module: 'API_SECURITY',
                   label: 'API Authentication / IDOR Review',
                   status: 'CONFIGURATION_MISSING',
-                  summary: 'Two authorized test bearer tokens are required before running API checks.',
+                  summary: 'At least Account A authorized credentials (token, cookie, API key, or Basic auth) are required before running API checks.',
                   findingCount: 0,
                 });
-              } else if (!unauthenticatedPath || !ownerResourcePath || !crossTenantResourcePath) {
+              } else if (!unauthenticatedPath || !ownerResourcePath) {
                 moduleStatuses.push({
                   module: 'API_SECURITY',
                   label: 'API Authentication / IDOR Review',
-                  status: 'CONFIGURATION_MISSING',
-                  summary: 'No API endpoints were discovered automatically and no manual paths were provided. Enter API paths manually in Admin Security Configuration.',
+                  status: 'NOT_TESTED',
+                  summary: 'No safe read-only JSON API endpoints were discovered automatically and no manual paths were provided.',
                   findingCount: 0,
                 });
               } else {
@@ -339,9 +477,10 @@ export function startDeepScanWorker(): () => Promise<void> {
                   approvedScope,
                   unauthenticatedPath,
                   ownerResourcePath,
-                  crossTenantResourcePath,
+                  crossTenantResourcePath: crossTenantResourcePath || ownerResourcePath,
                   ownerBearerToken: apiCfg.ownerBearerToken,
                   otherTenantBearerToken: apiCfg.otherTenantBearerToken,
+                  authConfig: apiCfg,
                 });
                 rawFindings.push(...apiRes.findings);
                 summaries.push(apiRes.summary);
@@ -349,11 +488,27 @@ export function startDeepScanWorker(): () => Promise<void> {
                 testedParameters += apiRes.testedParameters;
                 requestsSent += apiRes.requestsSent;
                 tested.push(...apiRes.tested);
+                apiCheckTested = apiRes.tested;
+                apiCheckHasHtmlFallback = apiRes.findings.some(
+                  (f) => f.code === 'API_ENDPOINT_RETURNED_HTML' || f.code === 'API_CROSS_TENANT_RETURNED_HTML',
+                );
+                apiClaimsMeta = {
+                  accountAExpired: apiRes.claimsA?.expired,
+                  accountBExpired: apiRes.claimsB?.expired,
+                  distinctIdentities: apiRes.distinctIdentities,
+                };
                 moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length });
               }
             } catch (err) {
               const msg = err instanceof Error ? err.message.slice(0, 240) : 'API authorization check failed';
-              moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'FAILED', summary: msg, findingCount: 0 });
+              const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+              moduleStatuses.push({
+                module: 'API_SECURITY',
+                label: 'API Authentication / IDOR Review',
+                status: isGuardBlock ? 'BLOCKED' : 'FAILED',
+                summary: msg,
+                findingCount: 0,
+              });
             }
           }
         } else {
@@ -398,6 +553,8 @@ export function startDeepScanWorker(): () => Promise<void> {
         } else {
           moduleStatuses.push({ module: 'DATABASE_METADATA', label: 'PostgreSQL Metadata Security Review', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
+        await flushProgress('payment_assessment', 'COMPLETED');
+        await flushProgress('evidence_report', 'RUNNING');
 
         const findings = deduplicateFindings(rawFindings.map(classifyFinding));
         let findingDelta: { new: string[]; persistent: string[]; resolved: string[] } | undefined;
@@ -424,8 +581,115 @@ export function startDeepScanWorker(): () => Promise<void> {
             resolved: [...new Set(oldCodes.filter((code) => !newCodes.includes(code)))],
           };
         }
+        await flushProgress('evidence_report', 'COMPLETED');
+        const ownerCheck = apiCheckTested.find((t) => t.check === 'owner_access');
+        const crossCheck = apiCheckTested.find((t) => t.check === 'cross_tenant_access');
+        const hasA = Boolean(
+          decryptedApiConfig &&
+            (decryptedApiConfig.ownerBearerToken ||
+              (decryptedApiConfig.authType === 'BASIC' && decryptedApiConfig.accountAEmail && decryptedApiConfig.accountAPassword)),
+        );
+        const hasB = Boolean(
+          decryptedApiConfig &&
+            (decryptedApiConfig.otherTenantBearerToken ||
+              (decryptedApiConfig.authType === 'BASIC' && decryptedApiConfig.accountBEmail && decryptedApiConfig.accountBPassword)),
+        );
+        const accountAStatus = !hasA
+          ? 'NOT_CONFIGURED'
+          : apiClaimsMeta.accountAExpired
+            ? 'FAILED'
+            : ownerCheck
+              ? ownerCheck.status >= 200 && ownerCheck.status < 300
+                ? apiCheckHasHtmlFallback
+                  ? 'HTML_FALLBACK'
+                  : 'VERIFIED'
+                : ownerCheck.status === 404 || ownerCheck.status === 405
+                  ? 'NOT_VERIFIED'
+                  : 'FAILED'
+              : browserAssessment?.authStatus === 'AUTHENTICATED'
+                ? 'HEADER_ATTACHED_UNVERIFIED'
+                : browserAssessment?.authStatus === 'MANUAL_INTERVENTION_REQUIRED'
+                  ? 'MANUAL_INTERVENTION_REQUIRED'
+                  : 'NOT_VERIFIED';
+
+        const browserAuthStatus = !browserAssessment
+          ? 'UNAUTHENTICATED'
+          : browserAssessment.authStatus === 'AUTHENTICATED' && (accountAStatus === 'HTML_FALLBACK' || accountAStatus === 'FAILED' || accountAStatus === 'NOT_VERIFIED')
+            ? 'HEADER_ATTACHED_UNVERIFIED'
+            : browserAssessment.authStatus;
+
+        const browserAuthDetail = !browserAssessment
+          ? 'Browser auth not executed.'
+          : browserAuthStatus === 'HEADER_ATTACHED_UNVERIFIED'
+            ? 'Auth header was scoped to same-origin requests, but protected account state was not verified on a JSON API.'
+            : browserAssessment.authNote;
+
+        const credentialVerification = {
+          configured: Boolean(decryptedApiConfig),
+          authType: decryptedApiConfig?.authType ?? 'NONE',
+          accountA: {
+            configured: hasA,
+            email: decryptedApiConfig?.accountAEmail ?? null,
+            hasPassword: Boolean(decryptedApiConfig?.accountAPassword),
+            tokenMask: maskSecret(decryptedApiConfig?.ownerBearerToken),
+            status: accountAStatus,
+            detail: !hasA
+              ? 'Account A credentials not configured.'
+              : ownerCheck
+                ? ownerCheck.status >= 200 && ownerCheck.status < 300
+                  ? apiCheckHasHtmlFallback
+                    ? `Returned HTTP ${ownerCheck.status} HTML on ${ownerCheck.path} (verify exact JSON API path).`
+                    : `Authenticated JSON response HTTP ${ownerCheck.status} on ${ownerCheck.path}.`
+                  : ownerCheck.status === 404 || ownerCheck.status === 405
+                    ? `Endpoint ${ownerCheck.path} returned HTTP ${ownerCheck.status} (not found/GET unsupported on this host); enter a valid JSON API path to verify credentials.`
+                    : `Rejected with HTTP ${ownerCheck.status} on ${ownerCheck.path}.`
+                : browserAssessment?.authNote ?? 'Saved; no verifiable JSON API path discovered yet.',
+          },
+          accountB: {
+            configured: hasB,
+            email: decryptedApiConfig?.accountBEmail ?? null,
+            hasPassword: Boolean(decryptedApiConfig?.accountBPassword),
+            tokenMask: maskSecret(decryptedApiConfig?.otherTenantBearerToken),
+            status: !hasB
+              ? 'NOT_CONFIGURED'
+              : apiClaimsMeta.accountBExpired || apiClaimsMeta.distinctIdentities === false
+                ? 'FAILED'
+                : crossCheck
+                  ? crossCheck.status === 401 || crossCheck.status === 403
+                    ? 'VERIFIED'
+                    : crossCheck.status >= 200 && crossCheck.status < 300
+                      ? apiCheckHasHtmlFallback
+                        ? 'HTML_FALLBACK'
+                        : 'VERIFIED'
+                      : crossCheck.status === 404 || crossCheck.status === 405
+                        ? 'NOT_VERIFIED'
+                        : 'FAILED'
+                  : 'NOT_VERIFIED',
+            detail: !hasB
+              ? 'Account B not configured (cross-tenant IDOR skipped).'
+              : apiClaimsMeta.accountBExpired
+                ? 'Account B JWT token is expired. Provide a fresh token.'
+                : apiClaimsMeta.distinctIdentities === false
+                  ? 'Account B token resolves to the same identity as Account A.'
+                  : crossCheck
+                    ? crossCheck.status === 404 || crossCheck.status === 405
+                      ? `Endpoint ${crossCheck.path} returned HTTP ${crossCheck.status} (not found/GET unsupported); enter a valid JSON API path to verify.`
+                      : `Cross-tenant check returned HTTP ${crossCheck.status} on ${crossCheck.path}.`
+                    : 'Saved; no verifiable JSON API path discovered yet.',
+          },
+          browserAuth: {
+            status: browserAuthStatus,
+            detail: browserAuthDetail,
+          },
+        };
+        const hasIncompleteModules = moduleStatuses.some((m) =>
+          ['FAILED', 'ERROR', 'BLOCKED', 'CONFIGURATION_MISSING', 'NOT_TESTED', 'NOT_VERIFIED'].includes(m.status),
+        );
+        const allFailed = moduleStatuses.length > 0 && moduleStatuses.every((m) => m.status === 'FAILED' || m.status === 'ERROR');
+        const overallAssessmentStatus = allFailed ? 'FAILED' : hasIncompleteModules ? 'PARTIALLY_COMPLETED' : 'COMPLETED';
         const results = {
           module: 'deep_security_assessment',
+          overallAssessmentStatus,
           summary: summaries.join('; ') || 'Security assessment orchestration completed.',
           scopeNote: scopeNotes.join(' ') || 'Only approved, configured modules within scope were executed.',
           testedParameters,
@@ -433,7 +697,29 @@ export function startDeepScanWorker(): () => Promise<void> {
           tested,
           callbackIds,
           discoveredApiEndpoints: [...discoveredApiSet].slice(0, 30),
+          liveProgress,
+          credentialVerification,
+          ...(browserAssessment ? {
+            browserAssessment: {
+              status: browserAssessment.status,
+              authStatus: browserAuthStatus,
+              authNote: browserAuthDetail,
+              pagesVisitedCount: browserAssessment.pagesVisited.length,
+              pagesVisited: browserAssessment.pagesVisited.slice(0, 10),
+              discoveredApiEndpoints: browserAssessment.discoveredApiEndpoints.slice(0, 20),
+              paymentProvidersDetected: browserAssessment.paymentProvidersDetected,
+              sanitizedHarCount: browserAssessment.sanitizedHar.length,
+              sanitizedHarSample: browserAssessment.sanitizedHar.slice(0, 12),
+              cookiesObservedCount: browserAssessment.cookiesObserved.length,
+              sensitiveStorageKeys: browserAssessment.sensitiveStorageKeys,
+              blockedRequestsCount: browserAssessment.blockedRequestsCount,
+              thirdPartyAllowedCount: browserAssessment.thirdPartyAllowedCount,
+              screenshotsCaptured: browserAssessment.screenshotsCaptured,
+              cleanupCompleted: browserAssessment.cleanupCompleted,
+            },
+          } : {}),
           ...(apiGraphqlAssessment ? { apiGraphqlAssessment } : {}),
+          ...(paymentAssessment ? { paymentAssessment } : {}),
           moduleStatuses,
           findings,
           ...(findingDelta ? { findingDelta } : {}),

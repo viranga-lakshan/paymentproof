@@ -21,6 +21,7 @@ import {
   encryptApiAuthzConfig,
   encryptDbMetadataConfig,
   ensureWebsiteSecurityConfig,
+  maskSecret,
   serializeMaskedWebsiteConfig,
 } from './website-config';
 
@@ -69,6 +70,15 @@ function safeScope(scope: string[], host: string) {
   try { normalized = [...new Set(scope.map(normalizeHostPattern))]; } catch { throw unprocessable('SCOPE_MISMATCH', 'Invalid host scope pattern'); }
   if (normalized.some((s) => { const base = s.startsWith('*.') ? s.slice(2) : s; return base !== host && !base.endsWith('.' + host); })) {
     throw unprocessable('SCOPE_MISMATCH', 'Scope must be the submitted website host or a related subdomain');
+  }
+  return normalized;
+}
+
+function adminApprovedScope(scope: string[], host: string) {
+  let normalized: string[];
+  try { normalized = [...new Set(scope.map(normalizeHostPattern))]; } catch { throw unprocessable('SCOPE_MISMATCH', 'Invalid host scope pattern'); }
+  if (!normalized.includes(host)) {
+    throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the submitted website host');
   }
   return normalized;
 }
@@ -386,17 +396,32 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
   const apiGraphqlAssessment = result.apiGraphqlAssessment && typeof result.apiGraphqlAssessment === 'object'
     ? (result.apiGraphqlAssessment as Parameters<typeof renderAssessmentPdf>[0]['apiGraphqlAssessment'])
     : undefined;
+  const paymentAssessment = result.paymentAssessment && typeof result.paymentAssessment === 'object'
+    ? (result.paymentAssessment as Parameters<typeof renderAssessmentPdf>[0]['paymentAssessment'])
+    : undefined;
+  const browserAssessment = result.browserAssessment && typeof result.browserAssessment === 'object'
+    ? (result.browserAssessment as Parameters<typeof renderAssessmentPdf>[0]['browserAssessment'])
+    : undefined;
+  const credentialVerification = result.credentialVerification && typeof result.credentialVerification === 'object'
+    ? (result.credentialVerification as Parameters<typeof renderAssessmentPdf>[0]['credentialVerification'])
+    : undefined;
+  const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
+    ? result.overallAssessmentStatus
+    : run.status;
   const report = renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
     requestId: run.requestId,
     runId: run.id,
     host: run.websiteHost,
-    status: run.status,
+    status: effectiveStatus,
     summary: String(result.summary ?? 'Assessment completed; see finding list.'),
     scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
     moduleStatuses,
     apiGraphqlAssessment,
+    paymentAssessment,
+    browserAssessment,
+    credentialVerification,
     findings,
   });
   const snapshot = {
@@ -473,17 +498,32 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
   const apiGraphqlAssessment = result.apiGraphqlAssessment && typeof result.apiGraphqlAssessment === 'object'
     ? (result.apiGraphqlAssessment as Parameters<typeof renderAssessmentPdf>[0]['apiGraphqlAssessment'])
     : undefined;
+  const paymentAssessment = result.paymentAssessment && typeof result.paymentAssessment === 'object'
+    ? (result.paymentAssessment as Parameters<typeof renderAssessmentPdf>[0]['paymentAssessment'])
+    : undefined;
+  const browserAssessment = result.browserAssessment && typeof result.browserAssessment === 'object'
+    ? (result.browserAssessment as Parameters<typeof renderAssessmentPdf>[0]['browserAssessment'])
+    : undefined;
+  const credentialVerification = result.credentialVerification && typeof result.credentialVerification === 'object'
+    ? (result.credentialVerification as Parameters<typeof renderAssessmentPdf>[0]['credentialVerification'])
+    : undefined;
+  const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
+    ? result.overallAssessmentStatus
+    : run.status;
   const report = renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
     requestId: run.requestId,
     runId: run.id,
     host: run.websiteHost,
-    status: run.status,
+    status: effectiveStatus,
     summary: String(result.summary ?? 'Assessment completed; see finding list.'),
     scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
     moduleStatuses,
     apiGraphqlAssessment,
+    paymentAssessment,
+    browserAssessment,
+    credentialVerification,
     findings,
   });
   res.setHeader('content-type', 'application/pdf');
@@ -875,7 +915,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
   const input = parse(adminConfigSchema, req.body);
   const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
   if (!found) throw notFound('Deep scan request');
-  const scope = safeScope(input.approvedScope ?? [found.websiteHost], found.websiteHost);
+  const scope = adminApprovedScope(input.approvedScope ?? [found.websiteHost], found.websiteHost);
   if (!scope.includes(found.websiteHost)) throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the website host');
   await ensureWebsiteSecurityConfig(found.id, found.organizationId, scope);
   const updated = await prisma.websiteSecurityConfig.update({
@@ -924,22 +964,26 @@ const optionalApiPath = z
   .string()
   .trim()
   .max(500)
-  .refine((v) => v === '' || (v.startsWith('/') && !v.startsWith('//')), 'Path must start with /')
+  .refine(
+    (v) => v === '' || (v.startsWith('/') && !v.startsWith('//')) || /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v),
+    'Path must start with / or be an http(s) URL in approved scope',
+  )
   .optional()
   .transform((v) => v ?? '');
 
 const adminApiCredsSchema = z.object({
-  authType: z.enum(['BEARER', 'BASIC', 'SESSION_LOGIN']).default('BEARER'),
+  authType: z.enum(['BEARER', 'COOKIE', 'API_KEY', 'BASIC', 'SESSION_LOGIN']).default('BEARER'),
   unauthenticatedPath: optionalApiPath,
   ownerResourcePath: optionalApiPath,
   crossTenantResourcePath: optionalApiPath,
   endpoints: z.array(z.string().trim().min(1).max(500)).max(50).default([]),
+  customHeaders: z.record(z.string().trim().min(1).max(100), z.string().trim().max(500)).optional(),
   accountAEmail: z.string().trim().max(254).optional(),
   accountAPassword: z.string().max(500).optional(),
   accountBEmail: z.string().trim().max(254).optional(),
   accountBPassword: z.string().max(500).optional(),
-  ownerBearerToken: z.string().min(10).max(4096).optional(),
-  otherTenantBearerToken: z.string().min(10).max(4096).optional(),
+  ownerBearerToken: z.string().min(6).max(4096).optional(),
+  otherTenantBearerToken: z.string().min(6).max(4096).optional(),
 });
 
 deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -954,8 +998,16 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     : null;
   const ownerBearerToken = input.ownerBearerToken || prev?.ownerBearerToken;
   const otherTenantBearerToken = input.otherTenantBearerToken || prev?.otherTenantBearerToken;
-  if (!ownerBearerToken || !otherTenantBearerToken) {
-    throw unprocessable('BEARER_TOKENS_REQUIRED', 'Account A and Account B bearer tokens are required');
+  const hasBasicA = input.authType === 'BASIC' && Boolean((input.accountAEmail || prev?.accountAEmail) && (input.accountAPassword || prev?.accountAPassword));
+  if (!ownerBearerToken && !hasBasicA) {
+    throw unprocessable('CREDENTIALS_REQUIRED', 'At least Account A credentials (token, cookie, API key, or Basic email/password) are required');
+  }
+  if (
+    ownerBearerToken &&
+    otherTenantBearerToken &&
+    ownerBearerToken.replace(/^Bearer\s+/i, '').trim() === otherTenantBearerToken.replace(/^Bearer\s+/i, '').trim()
+  ) {
+    throw unprocessable('IDENTICAL_TOKENS', 'Account A and Account B tokens must belong to two distinct test accounts');
   }
   const apiAuthzConfigEnc = encryptApiAuthzConfig(found.id, {
     ...input,
@@ -976,6 +1028,108 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     metadata: { requestId: found.id, authType: input.authType, encryptedAtRest: true, secretsLogged: false },
   });
   res.json({ config: serializeMaskedWebsiteConfig(updated) });
+});
+
+deepScanRequestsRouter.post('/admin/:id/verify-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  const cfgRow = await prisma.websiteSecurityConfig.findUnique({ where: { requestId: found.id } });
+  if (!cfgRow?.apiAuthzConfigured || !cfgRow.apiAuthzConfigEnc) {
+    throw unprocessable('CREDENTIALS_NOT_CONFIGURED', 'Save API credentials first before testing.');
+  }
+  const apiCfg = decryptApiAuthzConfig(found.id, cfgRow.apiAuthzConfigEnc);
+  const approvedScope = Array.isArray(cfgRow.approvedScope) ? (cfgRow.approvedScope as string[]) : [found.websiteHost];
+  const unauthenticatedPath = apiCfg.unauthenticatedPath || '/api/me';
+  const ownerResourcePath = apiCfg.ownerResourcePath || '/api/me';
+  const crossTenantResourcePath = apiCfg.crossTenantResourcePath || ownerResourcePath;
+
+  let apiRes: Awaited<ReturnType<typeof runReadOnlyApiAuthorizationChecks>>;
+  try {
+    apiRes = await runReadOnlyApiAuthorizationChecks({
+      baseUrl: found.websiteUrl,
+      approvedScope,
+      unauthenticatedPath,
+      ownerResourcePath,
+      crossTenantResourcePath,
+      ownerBearerToken: apiCfg.ownerBearerToken,
+      otherTenantBearerToken: apiCfg.otherTenantBearerToken,
+      authConfig: apiCfg,
+    });
+  } catch (err) {
+    throw unprocessable('CREDENTIAL_VERIFY_FAILED', err instanceof Error ? err.message : 'Credential verification failed');
+  }
+
+  const ownerCheck = apiRes.tested.find((t) => t.check === 'owner_access');
+  const crossCheck = apiRes.tested.find((t) => t.check === 'cross_tenant_access');
+  const hasHtmlFallback = apiRes.findings.some(
+    (f) => f.code === 'API_ENDPOINT_RETURNED_HTML' || f.code === 'API_CROSS_TENANT_RETURNED_HTML',
+  );
+  const hasB = Boolean(
+    apiCfg.otherTenantBearerToken ||
+      (apiCfg.authType === 'BASIC' && apiCfg.accountBEmail && apiCfg.accountBPassword),
+  );
+
+  const accountAExpired = Boolean(apiRes.claimsA?.expired);
+  const accountBExpired = Boolean(apiRes.claimsB?.expired);
+  const distinctOk = !hasB || Boolean(apiRes.distinctIdentities);
+
+  res.json({
+    verification: {
+      configured: true,
+      authType: apiCfg.authType,
+      accountA: {
+        configured: true,
+        email: apiCfg.accountAEmail ?? null,
+        hasPassword: Boolean(apiCfg.accountAPassword),
+        tokenMask: maskSecret(apiCfg.ownerBearerToken),
+        status: accountAExpired
+          ? 'FAILED'
+          : ownerCheck && ownerCheck.status >= 200 && ownerCheck.status < 300
+            ? (hasHtmlFallback ? 'HTML_FALLBACK' : 'VERIFIED')
+            : ownerCheck && (ownerCheck.status === 404 || ownerCheck.status === 405)
+              ? 'NOT_VERIFIED'
+              : 'FAILED',
+        detail: accountAExpired
+          ? 'Account A JWT token is expired (exp claim is in the past). Provide a fresh token.'
+          : ownerCheck
+            ? ownerCheck.status >= 200 && ownerCheck.status < 300
+              ? (hasHtmlFallback
+                  ? `HTTP ${ownerCheck.status} returned HTML on ${ownerCheck.path} (not JSON API).`
+                  : `HTTP ${ownerCheck.status} authenticated JSON response on ${ownerCheck.path}.`)
+              : ownerCheck.status === 404 || ownerCheck.status === 405
+                ? `Endpoint ${ownerCheck.path} returned HTTP ${ownerCheck.status} (not found/GET unsupported); enter a valid JSON API path.`
+                : `Target rejected Account A with HTTP ${ownerCheck.status} on ${ownerCheck.path}.`
+            : 'Owner check did not run.',
+      },
+      accountB: {
+        configured: hasB,
+        email: apiCfg.accountBEmail ?? null,
+        hasPassword: Boolean(apiCfg.accountBPassword),
+        tokenMask: maskSecret(apiCfg.otherTenantBearerToken),
+        status: !hasB
+          ? 'NOT_CONFIGURED'
+          : accountBExpired || !distinctOk
+            ? 'FAILED'
+            : crossCheck && (crossCheck.status === 401 || crossCheck.status === 403 || (crossCheck.status >= 200 && crossCheck.status < 300))
+              ? (hasHtmlFallback && crossCheck.status >= 200 && crossCheck.status < 300 ? 'HTML_FALLBACK' : 'VERIFIED')
+              : crossCheck && (crossCheck.status === 404 || crossCheck.status === 405)
+                ? 'NOT_VERIFIED'
+                : 'FAILED',
+        detail: !hasB
+          ? 'Account B not configured.'
+          : accountBExpired
+            ? 'Account B JWT token is expired. Provide a fresh token.'
+            : !distinctOk
+              ? 'Account B token resolves to the same identity (sub) as Account A.'
+              : crossCheck
+                ? crossCheck.status === 404 || crossCheck.status === 405
+                  ? `Endpoint ${crossCheck.path} returned HTTP ${crossCheck.status} (not found/GET unsupported).`
+                  : `Cross-tenant check returned HTTP ${crossCheck.status} on ${crossCheck.path}.`
+                : 'Cross-tenant check did not run.',
+      },
+    },
+  });
 });
 
 deepScanRequestsRouter.delete('/admin/:id/api-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -1131,17 +1285,32 @@ deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requi
   const apiGraphqlAssessment = result.apiGraphqlAssessment && typeof result.apiGraphqlAssessment === 'object'
     ? (result.apiGraphqlAssessment as Parameters<typeof renderAssessmentPdf>[0]['apiGraphqlAssessment'])
     : undefined;
+  const paymentAssessment = result.paymentAssessment && typeof result.paymentAssessment === 'object'
+    ? (result.paymentAssessment as Parameters<typeof renderAssessmentPdf>[0]['paymentAssessment'])
+    : undefined;
+  const browserAssessment = result.browserAssessment && typeof result.browserAssessment === 'object'
+    ? (result.browserAssessment as Parameters<typeof renderAssessmentPdf>[0]['browserAssessment'])
+    : undefined;
+  const credentialVerification = result.credentialVerification && typeof result.credentialVerification === 'object'
+    ? (result.credentialVerification as Parameters<typeof renderAssessmentPdf>[0]['credentialVerification'])
+    : undefined;
+  const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
+    ? result.overallAssessmentStatus
+    : run.status;
   const report = renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
     requestId: run.requestId,
     runId: run.id,
     host: run.websiteHost,
-    status: run.status,
+    status: effectiveStatus,
     summary: String(result.summary ?? 'Assessment completed; see finding list.'),
     scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
     moduleStatuses,
     apiGraphqlAssessment,
+    paymentAssessment,
+    browserAssessment,
+    credentialVerification,
     findings,
   });
   res.setHeader('content-type', 'application/pdf');

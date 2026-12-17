@@ -32,6 +32,8 @@ const schema = z.object({
   SSRF_CALLBACK_TOKEN_TTL: z.coerce.number().int().min(30).max(86400).default(900),
   SSRF_CALLBACK_SECRET: z.preprocess((v) => v === '' ? undefined : v, z.string().min(16).optional()),
   DB_METADATA_ALLOWED_HOSTS: z.string().default('').transform((v) => v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)),
+  SLM_BASE_URL: z.preprocess((v) => v === '' ? undefined : v, z.string().url().optional()),
+  SLM_MODEL: z.string().default('qwen2.5:1.5b'),
   STRIPE_SECRET_KEY: z.preprocess((v) => v === '' ? undefined : v, z.string().startsWith('sk_test_').optional()),
   STRIPE_WEBHOOK_SECRET: z.preprocess((v) => v === '' ? undefined : v, z.string().startsWith('whsec_').optional()),
   PAYHERE_MERCHANT_ID: z.preprocess((v) => v === '' ? undefined : v, z.string().min(1).optional()),

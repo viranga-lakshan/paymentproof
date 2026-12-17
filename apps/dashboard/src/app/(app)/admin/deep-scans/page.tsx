@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ClipboardCheck, Play, Plus, Settings2, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ClipboardCheck, Play, Plus, Settings2, Trash2, XCircle } from 'lucide-react';
 import * as React from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -24,11 +24,12 @@ type MaskedConfig = {
   ssrfCallbackServiceConfigured: boolean;
   apiAuthz: {
     configured: boolean;
-    authType?: 'BEARER' | 'BASIC' | 'SESSION_LOGIN';
+    authType?: 'BEARER' | 'COOKIE' | 'API_KEY' | 'BASIC' | 'SESSION_LOGIN';
     unauthenticatedPath?: string;
     ownerResourcePath?: string;
     crossTenantResourcePath?: string;
     endpoints?: string[];
+    customHeaders?: Record<string, string>;
     accountAEmail?: string | null;
     hasAccountAPassword?: boolean;
     accountBEmail?: string | null;
@@ -42,6 +43,73 @@ type MaskedConfig = {
     timeoutMs?: number;
   };
 };
+
+type CredentialVerificationSummary = {
+  configured: boolean;
+  authType: string;
+  accountA: { configured: boolean; email: string | null; hasPassword: boolean; tokenMask: string | null; status: string; detail: string };
+  accountB: { configured: boolean; email: string | null; hasPassword: boolean; tokenMask: string | null; status: string; detail: string };
+  browserAuth?: { status: string; detail: string };
+};
+
+function CredentialVerificationCard({ data, title }: { data: CredentialVerificationSummary; title: string }) {
+  const iconFor = (status: string) => {
+    if (status === 'VERIFIED' || status === 'AUTHENTICATED') return <CheckCircle2 className="size-4 shrink-0 text-ok" />;
+    if (status === 'FAILED') return <XCircle className="size-4 shrink-0 text-danger" />;
+    return <AlertTriangle className="size-4 shrink-0 text-warn" />;
+  };
+  const badgeTone = (status: string) =>
+    status === 'VERIFIED' || status === 'AUTHENTICATED' ? 'ok' : status === 'FAILED' ? 'danger' : 'warn';
+
+  return (
+    <div className="space-y-2 rounded-md border border-border bg-bg p-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-fg">{title}</span>
+        <Badge tone="neutral">Auth: {data.authType}</Badge>
+      </div>
+      <div className="grid gap-2 md:grid-cols-2">
+        <div className="flex items-start gap-2 rounded border border-border/70 bg-card/60 p-2.5">
+          {iconFor(data.accountA.status)}
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-1.5 font-medium text-fg">
+              <span>Account A</span>
+              <Badge tone={badgeTone(data.accountA.status)}>{data.accountA.status.replaceAll('_', ' ')}</Badge>
+            </div>
+            <p className="text-[11px] text-muted">
+              {data.accountA.email ? `Email: ${data.accountA.email}` : 'No email'} · {data.accountA.hasPassword ? 'Password saved' : 'No password'} · {data.accountA.tokenMask ? `Token: ${data.accountA.tokenMask}` : 'No token'}
+            </p>
+            <p className="text-[11px] text-muted">{data.accountA.detail}</p>
+          </div>
+        </div>
+        <div className="flex items-start gap-2 rounded border border-border/70 bg-card/60 p-2.5">
+          {iconFor(data.accountB.status)}
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-1.5 font-medium text-fg">
+              <span>Account B</span>
+              <Badge tone={badgeTone(data.accountB.status)}>{data.accountB.status.replaceAll('_', ' ')}</Badge>
+            </div>
+            <p className="text-[11px] text-muted">
+              {data.accountB.email ? `Email: ${data.accountB.email}` : 'No email'} · {data.accountB.hasPassword ? 'Password saved' : 'No password'} · {data.accountB.tokenMask ? `Token: ${data.accountB.tokenMask}` : 'No token'}
+            </p>
+            <p className="text-[11px] text-muted">{data.accountB.detail}</p>
+          </div>
+        </div>
+      </div>
+      {data.browserAuth && (
+        <div className="flex items-start gap-2 rounded border border-border/70 bg-card/60 p-2.5">
+          {iconFor(data.browserAuth.status)}
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-1.5 font-medium text-fg">
+              <span>Browser Engine Auth</span>
+              <Badge tone={badgeTone(data.browserAuth.status)}>{data.browserAuth.status.replaceAll('_', ' ')}</Badge>
+            </div>
+            <p className="text-[11px] text-muted">{data.browserAuth.detail}</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 type ReviewItem = {
   id: string;
@@ -70,7 +138,10 @@ type ReviewItem = {
     completedAt: string | null;
     error: string | null;
     results?: {
+      overallAssessmentStatus?: string;
       summary?: string;
+      liveProgress?: Array<{ stage: string; label: string; status: string }>;
+      credentialVerification?: CredentialVerificationSummary;
       moduleStatuses?: Array<{ module: string; label: string; status: string; summary: string; findingCount: number }>;
       findings?: Array<{ code: string; title: string; severity: string; classification?: string }>;
     } | null;
@@ -104,11 +175,16 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [editContactEmail, setEditContactEmail] = React.useState(item.contactEmail);
   const [editDocRef, setEditDocRef] = React.useState(item.documentReference ?? '');
 
-  const [authType, setAuthType] = React.useState<'BEARER' | 'BASIC' | 'SESSION_LOGIN'>(cfg?.apiAuthz.authType ?? 'BEARER');
+  const [authType, setAuthType] = React.useState<'BEARER' | 'COOKIE' | 'API_KEY' | 'BASIC' | 'SESSION_LOGIN'>(cfg?.apiAuthz.authType ?? 'BEARER');
   const [unauthenticatedPath, setUnauthenticatedPath] = React.useState(cfg?.apiAuthz.unauthenticatedPath ?? '/api/me');
   const [ownerResourcePath, setOwnerResourcePath] = React.useState(cfg?.apiAuthz.ownerResourcePath ?? '');
   const [crossTenantResourcePath, setCrossTenantResourcePath] = React.useState(cfg?.apiAuthz.crossTenantResourcePath ?? '');
   const [endpointsText, setEndpointsText] = React.useState((cfg?.apiAuthz.endpoints ?? []).join(', '));
+  const [customHeadersText, setCustomHeadersText] = React.useState(
+    Object.entries(cfg?.apiAuthz.customHeaders ?? {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join('\n'),
+  );
   const [accountAEmail, setAccountAEmail] = React.useState(cfg?.apiAuthz.accountAEmail ?? '');
   const [accountAPassword, setAccountAPassword] = React.useState('');
   const [accountBEmail, setAccountBEmail] = React.useState(cfg?.apiAuthz.accountBEmail ?? '');
@@ -118,6 +194,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
 
   const [dbConnectionString, setDbConnectionString] = React.useState('');
   const [showSecrets, setShowSecrets] = React.useState(true);
+  const [liveCredVerification, setLiveCredVerification] = React.useState<CredentialVerificationSummary | null>(null);
   const [feedback, setFeedback] = React.useState<string | null>(null);
   const discoveredEndpoints = item.discoveredApiEndpoints ?? [];
 
@@ -136,6 +213,13 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
       if (cfg.apiAuthz.ownerResourcePath) setOwnerResourcePath(cfg.apiAuthz.ownerResourcePath);
       if (cfg.apiAuthz.crossTenantResourcePath) setCrossTenantResourcePath(cfg.apiAuthz.crossTenantResourcePath);
       setEndpointsText((cfg.apiAuthz.endpoints ?? []).join(', '));
+      if (cfg.apiAuthz.customHeaders) {
+        setCustomHeadersText(
+          Object.entries(cfg.apiAuthz.customHeaders)
+            .map(([k, v]) => `${k}: ${v}`)
+            .join('\n'),
+        );
+      }
       setAccountAEmail(cfg.apiAuthz.accountAEmail ?? '');
       setAccountBEmail(cfg.apiAuthz.accountBEmail ?? '');
     }
@@ -182,8 +266,17 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   });
 
   const saveApiCreds = useMutation({
-    mutationFn: () =>
-      api(`/deep-scan-requests/admin/${item.id}/api-credentials`, {
+    mutationFn: () => {
+      const customHeaders: Record<string, string> = {};
+      for (const line of customHeadersText.split(/\r?\n/)) {
+        const idx = line.indexOf(':');
+        if (idx > 0) {
+          const k = line.slice(0, idx).trim();
+          const v = line.slice(idx + 1).trim();
+          if (k && v) customHeaders[k] = v;
+        }
+      }
+      return api(`/deep-scan-requests/admin/${item.id}/api-credentials`, {
         method: 'PUT',
         org: false,
         body: {
@@ -192,6 +285,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           ownerResourcePath,
           crossTenantResourcePath,
           endpoints: endpointsText.split(',').map((s) => s.trim()).filter(Boolean),
+          customHeaders,
           accountAEmail: accountAEmail.trim() || undefined,
           accountAPassword: accountAPassword || undefined,
           accountBEmail: accountBEmail.trim() || undefined,
@@ -199,7 +293,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           ownerBearerToken: ownerBearerToken.trim() || undefined,
           otherTenantBearerToken: otherTenantBearerToken.trim() || undefined,
         },
-      }),
+      });
+    },
     onSuccess: async () => {
       setAccountAPassword('');
       setAccountBPassword('');
@@ -213,9 +308,20 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const deleteApiCreds = useMutation({
     mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/api-credentials`, { method: 'DELETE', org: false }),
     onSuccess: async () => {
+      setLiveCredVerification(null);
       setFeedback('API credentials deleted.');
       await onUpdated();
     },
+  });
+
+  const verifyApiCreds = useMutation({
+    mutationFn: () =>
+      api<{ verification: CredentialVerificationSummary }>(`/deep-scan-requests/admin/${item.id}/verify-credentials`, { method: 'POST', org: false }),
+    onSuccess: (res) => {
+      setLiveCredVerification(res.verification);
+      setFeedback('Credential verification check completed.');
+    },
+    onError: (err) => setFeedback(err instanceof Error ? err.message : 'Failed to verify credentials'),
   });
 
   const saveDbConfig = useMutation({
@@ -292,7 +398,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <strong>Latest orchestrated run</strong>
-                  <Badge tone={latestRun.status === 'COMPLETED' ? 'ok' : latestRun.status === 'FAILED' ? 'danger' : 'warn'}>{latestRun.status}</Badge>
+                  {(() => {
+                    const effective = latestRun.results?.overallAssessmentStatus ?? latestRun.status;
+                    return <Badge tone={effective === 'COMPLETED' ? 'ok' : effective === 'FAILED' ? 'danger' : 'warn'}>{effective.replaceAll('_', ' ')}</Badge>;
+                  })()}
                 </div>
                 {latestRun.status === 'COMPLETED' && (
                   <a
@@ -308,6 +417,15 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
                 {latestRun.completedAt ? ` · Completed: ${new Date(latestRun.completedAt).toLocaleString()}` : ' · Running in background...'}
               </p>
               {latestRun.error && <p className="text-danger">{latestRun.error}</p>}
+              {latestRun.results?.liveProgress && latestRun.results.liveProgress.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {latestRun.results.liveProgress.map((step) => (
+                    <Badge key={step.stage} tone={step.status === 'COMPLETED' ? 'ok' : step.status === 'FAILED' || step.status === 'BLOCKED' ? 'danger' : step.status === 'RUNNING' || step.status === 'PARTIALLY_COMPLETED' ? 'warn' : 'neutral'}>
+                      {step.label}: {step.status.replaceAll('_', ' ')}
+                    </Badge>
+                  ))}
+                </div>
+              )}
               {latestRun.results?.summary && <p className="text-fg">{latestRun.results.summary}</p>}
               {latestRun.results?.moduleStatuses && latestRun.results.moduleStatuses.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -317,6 +435,12 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
                     </Badge>
                   ))}
                 </div>
+              )}
+              {latestRun.results?.credentialVerification && (
+                <CredentialVerificationCard
+                  data={latestRun.results.credentialVerification}
+                  title="Test Account, Password & Token Verification"
+                />
               )}
             </div>
           )}
@@ -371,8 +495,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           )}
           <div className="grid gap-2 md:grid-cols-3">
             <Field id={`${item.id}-auth-type`} label="Authentication type">
-              <select className="h-9 w-full rounded-md border border-border bg-bg px-2 text-xs" value={authType} onChange={(e) => setAuthType(e.target.value as 'BEARER' | 'BASIC' | 'SESSION_LOGIN')}>
+              <select className="h-9 w-full rounded-md border border-border bg-bg px-2 text-xs" value={authType} onChange={(e) => setAuthType(e.target.value as 'BEARER' | 'COOKIE' | 'API_KEY' | 'BASIC' | 'SESSION_LOGIN')}>
                 <option value="BEARER">BEARER</option>
+                <option value="COOKIE">COOKIE (Session Cookie)</option>
+                <option value="API_KEY">API_KEY (Header)</option>
                 <option value="BASIC">BASIC</option>
                 <option value="SESSION_LOGIN">SESSION_LOGIN</option>
               </select>
@@ -385,19 +511,33 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <Field id={`${item.id}-acc-a-pass`} label="Test account A password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountAPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountAPassword} onChange={(e) => setAccountAPassword(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-b-email`} label="Test account B email"><Input value={accountBEmail} onChange={(e) => setAccountBEmail(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-b-pass`} label="Test account B password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountBPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountBPassword} onChange={(e) => setAccountBPassword(e.target.value)} /></Field>
-            <Field id={`${item.id}-tok-a`} label="Account A bearer token"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.ownerTokenMask ? `Saved (${cfg.apiAuthz.ownerTokenMask}) — enter new token to replace` : 'Paste bearer token'} value={ownerBearerToken} onChange={(e) => setOwnerBearerToken(e.target.value)} /></Field>
-            <Field id={`${item.id}-tok-b`} label="Account B bearer token"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.otherTenantTokenMask ? `Saved (${cfg.apiAuthz.otherTenantTokenMask}) — enter new token to replace` : 'Paste bearer token'} value={otherTenantBearerToken} onChange={(e) => setOtherTenantBearerToken(e.target.value)} /></Field>
+            <Field id={`${item.id}-tok-a`} label="Account A token / cookie / API key"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.ownerTokenMask ? `Saved (${cfg.apiAuthz.ownerTokenMask}) — enter new value to replace` : 'Paste bearer token, session cookie, or API key'} value={ownerBearerToken} onChange={(e) => setOwnerBearerToken(e.target.value)} /></Field>
+            <Field id={`${item.id}-tok-b`} label="Account B token / cookie (optional)"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.otherTenantTokenMask ? `Saved (${cfg.apiAuthz.otherTenantTokenMask}) — enter new value to replace` : 'Optional second test account for cross-tenant IDOR'} value={otherTenantBearerToken} onChange={(e) => setOtherTenantBearerToken(e.target.value)} /></Field>
           </div>
-          <div className="flex justify-end gap-2">
+          <Field id={`${item.id}-custom-headers`} label="Custom API headers (optional, one per line: Header-Name: value)">
+            <Textarea rows={2} placeholder={'x-gctx-request-origin-locale: en-US\nx-gctx-request-origin-region-id: 10'} value={customHeadersText} onChange={(e) => setCustomHeadersText(e.target.value)} />
+          </Field>
+          <div className="flex flex-wrap justify-end gap-2">
             {cfg?.apiAuthz.configured && (
-              <Button size="sm" variant="ghost" loading={deleteApiCreds.isPending} onClick={() => deleteApiCreds.mutate()}>
-                <Trash2 className="size-3.5" /> Delete credentials
-              </Button>
+              <>
+                <Button size="sm" variant="ghost" loading={deleteApiCreds.isPending} onClick={() => deleteApiCreds.mutate()}>
+                  <Trash2 className="size-3.5" /> Delete credentials
+                </Button>
+                <Button size="sm" variant="secondary" loading={verifyApiCreds.isPending} onClick={() => verifyApiCreds.mutate()}>
+                  Test saved credentials
+                </Button>
+              </>
             )}
-            <Button size="sm" variant="secondary" loading={saveApiCreds.isPending} disabled={!cfg?.apiAuthz.configured && (ownerBearerToken.length < 10 || otherTenantBearerToken.length < 10)} onClick={() => saveApiCreds.mutate()}>
+            <Button size="sm" variant="secondary" loading={saveApiCreds.isPending} disabled={!cfg?.apiAuthz.configured && ownerBearerToken.trim().length < 6 && !(authType === 'BASIC' && accountAEmail.trim() && accountAPassword.trim())} onClick={() => saveApiCreds.mutate()}>
               {cfg?.apiAuthz.configured ? 'Update encrypted API credentials' : 'Save encrypted API credentials'}
             </Button>
           </div>
+          {liveCredVerification && (
+            <CredentialVerificationCard
+              data={liveCredVerification}
+              title="Live Credential Verification Result"
+            />
+          )}
         </div>
 
         {/* PostgreSQL Metadata Connector */}

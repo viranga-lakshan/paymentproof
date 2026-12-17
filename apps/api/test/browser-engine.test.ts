@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+import { runAutomatedBrowserAssessment } from '../src/modules/deep-scan-requests/browser-engine';
+import { renderAssessmentPdf } from '../src/modules/deep-scan-requests/pdf-report';
+import type { ApiAuthzStoredConfig } from '../src/modules/deep-scan-requests/website-config';
+import { startLabSite } from './helpers';
+
+describe('automated Playwright browser assessment engine', () => {
+  it('captures hydrated APIs, blocks unsafe checkout POSTs & out-of-scope calls, redacts HAR, and cleans up', async () => {
+    let checkoutHits = 0;
+    const site = await startLabSite((req, res) => {
+      const url = req.url ?? '/';
+      if (url.startsWith('/api/checkout')) {
+        checkoutHits += 1;
+        res.writeHead(500).end('Blocked checkout should never reach server');
+        return;
+      }
+      if (url === '/api/catalog') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ items: [{ id: 1, price: 49 }] }));
+        return;
+      }
+      if (url === '/products') {
+        res.writeHead(200, { 'content-type': 'text/html' }).end('<html><title>Products</title><body>Catalog</body></html>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' }).end(`
+        <html>
+          <head><title>Synthetic Shop</title></head>
+          <body>
+            <a href="/products">Products</a>
+            <script src="https://js.stripe.com/v3/"></script>
+            <script src="https://evil.example.org/tracker.js"></script>
+            <script>
+              localStorage.setItem('auth_token', 'super-secret-browser-jwt');
+              fetch('/api/catalog');
+              fetch('/api/checkout', { method: 'POST', body: '{}' }).catch(() => {});
+              fetch('http://169.254.169.254/latest/meta-data/').catch(() => {});
+            </script>
+          </body>
+        </html>
+      `);
+    }, 8081);
+
+    try {
+      const authConfig: ApiAuthzStoredConfig = {
+        authType: 'BEARER',
+        unauthenticatedPath: '/api/catalog',
+        ownerResourcePath: '/api/catalog',
+        crossTenantResourcePath: '/api/catalog',
+        endpoints: [],
+        ownerBearerToken: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhY2N0QSJ9.browserSecretSig',
+      };
+
+      const res = await runAutomatedBrowserAssessment({
+        targetUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        allowPrivateNetworks: true,
+        authConfig,
+        maxPages: 4,
+        timeoutMs: 20_000,
+      });
+
+      expect(checkoutHits).toBe(0);
+      expect(res.cleanupCompleted).toBe(true);
+      expect(res.status).toBe('COMPLETED');
+      expect(res.authStatus).toBe('AUTHENTICATED');
+      expect(res.pagesVisited.length).toBeGreaterThanOrEqual(2);
+      expect(res.discoveredApiEndpoints.includes('/api/catalog')).toBe(true);
+      expect(res.paymentProvidersDetected.includes('Stripe')).toBe(true);
+      expect(res.blockedRequestsCount).toBeGreaterThanOrEqual(2);
+      expect(res.thirdPartyAllowedCount).toBeGreaterThanOrEqual(0);
+      expect(res.sensitiveStorageKeys.includes('auth_token')).toBe(true);
+      expect(res.findings.some((f) => f.code === 'BROWSER_SENSITIVE_STORAGE_KEYS')).toBe(true);
+
+      const harText = JSON.stringify(res.sanitizedHar);
+      expect(harText.includes('browserSecretSig')).toBe(false);
+
+      const pdf = renderAssessmentPdf({
+        title: 'Browser Assessment PDF Test',
+        generatedAt: new Date(),
+        requestId: 'req-b1',
+        runId: 'run-b1',
+        host: '127.0.0.1',
+        status: 'COMPLETED',
+        summary: res.summary,
+        scopeNote: 'Synthetic browser test',
+        browserAssessment: {
+          status: res.status,
+          authStatus: res.authStatus,
+          authNote: res.authNote,
+          pagesVisitedCount: res.pagesVisited.length,
+          discoveredApiEndpoints: res.discoveredApiEndpoints,
+          paymentProvidersDetected: res.paymentProvidersDetected,
+          sanitizedHarCount: res.sanitizedHar.length,
+          cookiesObservedCount: res.cookiesObserved.length,
+          sensitiveStorageKeys: res.sensitiveStorageKeys,
+          blockedRequestsCount: res.blockedRequestsCount,
+          screenshotsCaptured: res.screenshotsCaptured,
+          cleanupCompleted: res.cleanupCompleted,
+        },
+        findings: res.findings,
+      });
+      const pdfText = pdf.bytes.toString('ascii');
+      expect(pdfText.includes('BROWSER & NETWORK ASSESSMENT')).toBe(true);
+      expect(pdfText.includes('/api/catalog')).toBe(true);
+      expect(pdfText.includes('Cleanup: VERIFIED')).toBe(true);
+      expect(pdfText.includes('browserSecretSig')).toBe(false);
+    } finally {
+      await site.close();
+    }
+  }, 30_000);
+
+  it('pauses automated login safely without bypassing when CAPTCHA is present', async () => {
+    const site = await startLabSite((req, res) => {
+      if ((req.url ?? '/') === '/login') {
+        res.writeHead(200, { 'content-type': 'text/html' }).end(
+          '<html><body><form><div class="g-recaptcha"></div><input type="email"/><input type="password"/></form></body></html>',
+        );
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' }).end('<html><title>Home</title><body>Public</body></html>');
+    }, 8082);
+
+    try {
+      const res = await runAutomatedBrowserAssessment({
+        targetUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        allowPrivateNetworks: true,
+        authConfig: {
+          authType: 'SESSION_LOGIN',
+          unauthenticatedPath: '/',
+          ownerResourcePath: '/',
+          crossTenantResourcePath: '/',
+          endpoints: [],
+          accountAEmail: 'user@example.com',
+          accountAPassword: 'Password123!',
+        },
+        maxPages: 2,
+        timeoutMs: 15_000,
+      });
+      expect(res.authStatus).toBe('MANUAL_INTERVENTION_REQUIRED');
+      expect(res.status).toBe('PARTIALLY_COMPLETED');
+      expect(res.cleanupCompleted).toBe(true);
+    } finally {
+      await site.close();
+    }
+  }, 25_000);
+});
