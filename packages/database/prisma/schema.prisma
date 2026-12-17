@@ -201,7 +201,6 @@ model User {
   deepScanRequestsRequested DeepScanRequest[] @relation("DeepScanRequestRequester")
   deepScanRequestsApproved DeepScanRequest[] @relation("DeepScanRequestApprover")
   deepScanReportsGenerated DeepScanReport[]
-  paymentPriceIntegrityApprovals WebsiteSecurityConfig[] @relation("PaymentPriceIntegrityApprover")
 }
 
 model Session {
@@ -916,6 +915,7 @@ model WebsiteSecurityConfig {
   ssrfCallbackEnabled      Boolean  @default(false)
   apiAuthzEnabled          Boolean  @default(false)
   databaseMetadataEnabled  Boolean  @default(false)
+  paymentPriceIntegrityEnabled Boolean @default(false)
   approvedScope            Json
   apiAuthzConfigEnc        String?
   apiAuthzConfigured       Boolean  @default(false)
@@ -923,26 +923,10 @@ model WebsiteSecurityConfig {
   dbMetadataConfigured     Boolean  @default(false)
   dbConnectionTimeoutMs    Int      @default(5000)
   updatedById              String?  @db.Uuid
-
-  // Payment & Price Integrity Assessment: a separately requested/approved
-  // feature. Never auto-approved by the website's own approval (see
-  // DeepScanRequest.status) — tracked independently on purpose.
-  paymentPriceIntegrityRequested    Boolean   @default(false)
-  paymentPriceIntegrityStatus       String    @default("NOT_REQUESTED") @db.VarChar(20)
-  paymentPriceIntegrityEnvironment  String?   @db.VarChar(12)
-  paymentPriceIntegrityRequestedAt  DateTime? @db.Timestamptz(3)
-  paymentPriceIntegrityReviewNotes  String?
-  paymentPriceIntegrityApprovedById String?   @db.Uuid
-  paymentPriceIntegrityApprovedAt   DateTime? @db.Timestamptz(3)
-  paymentPriceIntegrityRejectedAt   DateTime? @db.Timestamptz(3)
-  paymentPriceIntegrityExpiresAt    DateTime? @db.Timestamptz(3)
-
   createdAt                DateTime @default(now()) @db.Timestamptz(3)
   updatedAt                DateTime @updatedAt @db.Timestamptz(3)
 
   request DeepScanRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
-  paymentPriceIntegrityApprovedBy User? @relation("PaymentPriceIntegrityApprover", fields: [paymentPriceIntegrityApprovedById], references: [id], onDelete: SetNull)
 
   @@index([organizationId, updatedAt])
-  @@index([paymentPriceIntegrityStatus])
 }

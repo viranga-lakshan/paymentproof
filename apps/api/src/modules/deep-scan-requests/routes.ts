@@ -22,13 +22,13 @@ import {
   encryptDbMetadataConfig,
   ensureWebsiteSecurityConfig,
   maskSecret,
-  PAYMENT_PRICE_INTEGRITY_ENVIRONMENTS,
-  paymentPriceIntegrityEffectiveStatus,
   serializeMaskedWebsiteConfig,
 } from './website-config';
 
 export const deepScanRequestsRouter = Router();
-const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA'] as const;
+const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY'] as const;
+/** Modules the worker actually knows how to execute; kept in one place so the approve-time whitelist and the run-time gate can never drift apart. */
+const EXECUTABLE_MODULES = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY'] as const;
 const approvalSchema = z.object({
   documentsReceived: z.literal(true),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
@@ -264,7 +264,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
   const companyName = input.companyName || websiteHost || organization.name;
   const contactName = input.contactName || input.contactEmail.split('@')[0]?.slice(0, 150) || 'Authorized Contact';
   const id = randomUUID();
-  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : [])];
+  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : []), ...(input.includePaymentPriceIntegrity ? ['PAYMENT_PRICE_INTEGRITY'] : [])];
   if (input.approveImmediately) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
@@ -276,12 +276,6 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
       input.websiteUrl, websiteHost, JSON.stringify(scope), JSON.stringify(requestedModules), input.documentReference ?? null,
       notes, now, expiresAt,
     );
-    // Payment & Price Integrity Assessment is requested here but, per policy,
-    // is never auto-approved just because the website itself was approved —
-    // it always starts (or stays) at PENDING_APPROVAL for separate admin review.
-    const paymentIntegrityFields = input.includePaymentPriceIntegrity
-      ? { paymentPriceIntegrityRequested: true, paymentPriceIntegrityStatus: 'PENDING_APPROVAL', paymentPriceIntegrityRequestedAt: now }
-      : {};
     await prisma.websiteSecurityConfig.upsert({
       where: { requestId: id },
       create: {
@@ -294,8 +288,8 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
         ssrfCallbackEnabled: input.includeSsrfCallback,
         apiAuthzEnabled: input.includeApiSecurity,
         databaseMetadataEnabled: input.includeDatabaseMetadata,
+        paymentPriceIntegrityEnabled: input.includePaymentPriceIntegrity,
         updatedById: user.id,
-        ...paymentIntegrityFields,
       },
       update: {
         approvedScope: scope,
@@ -304,8 +298,8 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
         ssrfCallbackEnabled: input.includeSsrfCallback,
         apiAuthzEnabled: input.includeApiSecurity,
         databaseMetadataEnabled: input.includeDatabaseMetadata,
+        paymentPriceIntegrityEnabled: input.includePaymentPriceIntegrity,
         updatedById: user.id,
-        ...paymentIntegrityFields,
       },
     });
     await audit(req, { action: 'deepscan.admin_created', entityType: 'DeepScanRequest', entityId: id, organizationId: input.organizationId, metadata: { websiteHost, requestedModules, documentReference: input.documentReference ?? null } });
@@ -317,12 +311,9 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
     id, input.organizationId, user.id, companyName, contactName, input.contactEmail,
     input.websiteUrl, websiteHost, JSON.stringify([websiteHost]), JSON.stringify(requestedModules), input.documentReference ?? null,
   );
-  const cfg = await ensureWebsiteSecurityConfig(id, input.organizationId, [websiteHost]);
+  await ensureWebsiteSecurityConfig(id, input.organizationId, [websiteHost]);
   if (input.includePaymentPriceIntegrity) {
-    await prisma.websiteSecurityConfig.update({
-      where: { id: cfg.id },
-      data: { paymentPriceIntegrityRequested: true, paymentPriceIntegrityStatus: 'PENDING_APPROVAL', paymentPriceIntegrityRequestedAt: new Date() },
-    });
+    await prisma.websiteSecurityConfig.update({ where: { requestId: id }, data: { paymentPriceIntegrityEnabled: true } });
   }
   await audit(req, { action: 'deepscan.admin_created', entityType: 'DeepScanRequest', entityId: id, organizationId: input.organizationId, metadata: { websiteHost, requestedModules, documentReference: input.documentReference ?? null } });
   res.status(201).json({ request: rows[0] });
@@ -769,7 +760,7 @@ deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requir
   if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'This request is not approved or its access window has expired');
   }
-  if (!request.approvedModules?.some((module) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(module))) {
+  if (!request.approvedModules?.some((module) => (EXECUTABLE_MODULES as readonly string[]).includes(module))) {
     throw unprocessable('MODULE_NOT_APPROVED', 'No supported verification module was included in the approved modules');
   }
 
@@ -884,22 +875,12 @@ deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async 
           ssrfCallbackEnabled: Boolean(row.approvedModules?.includes('SSRF_CALLBACK_SAFE')),
           apiAuthzEnabled: Boolean(row.approvedModules?.includes('API_SECURITY')),
           databaseMetadataEnabled: Boolean(row.approvedModules?.includes('DATABASE_METADATA')),
+          paymentPriceIntegrityEnabled: Boolean(row.approvedModules?.includes('PAYMENT_PRICE_INTEGRITY')),
           approvedScope: row.approvedScope ?? [row.websiteHost],
           dbConnectionTimeoutMs: 5000,
           ssrfCallbackServiceConfigured: Boolean(config().SSRF_CALLBACK_BASE_URL),
           apiAuthz: { configured: false },
           dbMetadata: { configured: false, timeoutMs: 5000 },
-          paymentPriceIntegrity: {
-            requested: false,
-            status: 'NOT_REQUESTED',
-            environment: null,
-            requestedAt: null,
-            reviewNotes: null,
-            approvedById: null,
-            approvedAt: null,
-            rejectedAt: null,
-            expiresAt: null,
-          },
         },
         passiveScan: passiveScan
           ? {
@@ -921,6 +902,7 @@ const adminConfigSchema = z.object({
   ssrfCallbackEnabled: z.boolean(),
   apiAuthzEnabled: z.boolean(),
   databaseMetadataEnabled: z.boolean(),
+  paymentPriceIntegrityEnabled: z.boolean().optional(),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20).optional(),
   dbConnectionTimeoutMs: z.number().int().min(1000).max(15000).optional(),
   companyName: z.string().trim().min(2).max(200).optional(),
@@ -954,6 +936,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
       ssrfCallbackEnabled: input.ssrfCallbackEnabled,
       apiAuthzEnabled: input.apiAuthzEnabled,
       databaseMetadataEnabled: input.databaseMetadataEnabled,
+      ...(input.paymentPriceIntegrityEnabled !== undefined ? { paymentPriceIntegrityEnabled: input.paymentPriceIntegrityEnabled } : {}),
       approvedScope: scope,
       ...(input.dbConnectionTimeoutMs ? { dbConnectionTimeoutMs: input.dbConnectionTimeoutMs } : {}),
       updatedById: user.id,
@@ -966,6 +949,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(updated.ssrfCallbackEnabled ? ['SSRF_CALLBACK_SAFE'] : []),
     ...(updated.apiAuthzEnabled ? ['API_SECURITY'] : []),
     ...(updated.databaseMetadataEnabled ? ['DATABASE_METADATA'] : []),
+    ...(updated.paymentPriceIntegrityEnabled ? ['PAYMENT_PRICE_INTEGRITY'] : []),
   ];
   await prisma.deepScanRequest.update({
     where: { id: found.id },
@@ -986,115 +970,6 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     metadata: { requestId: found.id, modulesList, approvedScope: scope },
   });
   res.json({ config: serializeMaskedWebsiteConfig(updated) });
-});
-
-// ───────────────── Payment & Price Integrity Assessment (separate scope) ─────────────────
-// Deliberately independent of the website's own approval/status: server-side
-// price validation, cart/order integrity, payment verification, and webhook
-// security checks require their own authorization record, admin, timestamp,
-// and environment selection before the worker will ever run them.
-
-deepScanRequestsRouter.post('/admin/:id/payment-integrity/request', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
-  const requestId = assertUuid(req.params.id, 'Deep scan request');
-  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
-  if (!found) throw notFound('Deep scan request');
-  const cfg = await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
-  const effectiveStatus = paymentPriceIntegrityEffectiveStatus(cfg);
-  if (effectiveStatus === 'PENDING_APPROVAL' || effectiveStatus === 'APPROVED') {
-    throw unprocessable('INVALID_STATE', 'Payment & Price Integrity Assessment is already requested or approved for this website');
-  }
-  const updated = await prisma.websiteSecurityConfig.update({
-    where: { id: cfg.id },
-    data: {
-      paymentPriceIntegrityRequested: true,
-      paymentPriceIntegrityStatus: 'PENDING_APPROVAL',
-      paymentPriceIntegrityRequestedAt: new Date(),
-      paymentPriceIntegrityEnvironment: null,
-      paymentPriceIntegrityReviewNotes: null,
-      paymentPriceIntegrityApprovedById: null,
-      paymentPriceIntegrityApprovedAt: null,
-      paymentPriceIntegrityRejectedAt: null,
-      paymentPriceIntegrityExpiresAt: null,
-    },
-  });
-  await audit(req, { action: 'deepscan.payment_integrity.requested', entityType: 'WebsiteSecurityConfig', entityId: updated.id, organizationId: found.organizationId, metadata: { requestId: found.id, websiteHost: found.websiteHost } });
-  res.json({ config: serializeMaskedWebsiteConfig(updated) });
-});
-
-const paymentIntegrityEnvironmentSchema = z.object({ environment: z.enum(PAYMENT_PRICE_INTEGRITY_ENVIRONMENTS) });
-
-deepScanRequestsRouter.put('/admin/:id/payment-integrity/environment', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
-  const user = platformUser(req);
-  const requestId = assertUuid(req.params.id, 'Deep scan request');
-  const input = parse(paymentIntegrityEnvironmentSchema, req.body);
-  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
-  if (!found) throw notFound('Deep scan request');
-  const cfg = await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
-  if (cfg.paymentPriceIntegrityStatus === 'NOT_REQUESTED') {
-    throw unprocessable('INVALID_STATE', 'Payment & Price Integrity Assessment has not been requested for this website yet');
-  }
-  const updated = await prisma.websiteSecurityConfig.update({
-    where: { id: cfg.id },
-    data: { paymentPriceIntegrityEnvironment: input.environment, updatedById: user.id },
-  });
-  await audit(req, { action: 'deepscan.payment_integrity.environment_set', entityType: 'WebsiteSecurityConfig', entityId: updated.id, organizationId: found.organizationId, metadata: { requestId: found.id, environment: input.environment } });
-  res.json({ config: serializeMaskedWebsiteConfig(updated) });
-});
-
-const paymentIntegrityApproveSchema = z.object({
-  reviewNotes: z.string().trim().min(5).max(4000),
-  validityDays: z.number().int().min(1).max(30).default(7),
-});
-
-deepScanRequestsRouter.post('/admin/:id/payment-integrity/approve', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
-  const user = platformUser(req);
-  const requestId = assertUuid(req.params.id, 'Deep scan request');
-  const input = parse(paymentIntegrityApproveSchema, req.body);
-  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
-  if (!found) throw notFound('Deep scan request');
-  const cfg = await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
-  if (cfg.paymentPriceIntegrityStatus !== 'PENDING_APPROVAL') {
-    throw unprocessable('INVALID_STATE', 'Only a pending Payment & Price Integrity Assessment request can be approved');
-  }
-  if (!cfg.paymentPriceIntegrityEnvironment) {
-    throw unprocessable('ENVIRONMENT_REQUIRED', 'Select and verify the target environment before approving this assessment');
-  }
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
-  const updated = await prisma.websiteSecurityConfig.updateMany({
-    where: { id: cfg.id, paymentPriceIntegrityStatus: 'PENDING_APPROVAL' },
-    data: {
-      paymentPriceIntegrityStatus: 'APPROVED',
-      paymentPriceIntegrityReviewNotes: input.reviewNotes,
-      paymentPriceIntegrityApprovedById: user.id,
-      paymentPriceIntegrityApprovedAt: now,
-      paymentPriceIntegrityExpiresAt: expiresAt,
-    },
-  });
-  if (updated.count === 0) throw unprocessable('INVALID_STATE', 'Request changed during review; reload and try again');
-  const refreshed = await prisma.websiteSecurityConfig.findUniqueOrThrow({ where: { id: cfg.id } });
-  await audit(req, { action: 'deepscan.payment_integrity.approved', entityType: 'WebsiteSecurityConfig', entityId: cfg.id, organizationId: found.organizationId, metadata: { requestId: found.id, environment: cfg.paymentPriceIntegrityEnvironment, expiresAt } });
-  res.json({ config: serializeMaskedWebsiteConfig(refreshed) });
-});
-
-deepScanRequestsRouter.post('/admin/:id/payment-integrity/reject', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
-  const user = platformUser(req);
-  const requestId = assertUuid(req.params.id, 'Deep scan request');
-  const input = parse(z.object({ reviewNotes: z.string().trim().min(5).max(4000) }), req.body);
-  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
-  if (!found) throw notFound('Deep scan request');
-  const cfg = await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
-  if (cfg.paymentPriceIntegrityStatus !== 'PENDING_APPROVAL') {
-    throw unprocessable('INVALID_STATE', 'Only a pending Payment & Price Integrity Assessment request can be rejected');
-  }
-  const updated = await prisma.websiteSecurityConfig.updateMany({
-    where: { id: cfg.id, paymentPriceIntegrityStatus: 'PENDING_APPROVAL' },
-    data: { paymentPriceIntegrityStatus: 'REJECTED', paymentPriceIntegrityReviewNotes: input.reviewNotes, paymentPriceIntegrityApprovedById: user.id, paymentPriceIntegrityRejectedAt: new Date() },
-  });
-  if (updated.count === 0) throw unprocessable('INVALID_STATE', 'Request changed during review; reload and try again');
-  const refreshed = await prisma.websiteSecurityConfig.findUniqueOrThrow({ where: { id: cfg.id } });
-  await audit(req, { action: 'deepscan.payment_integrity.rejected', entityType: 'WebsiteSecurityConfig', entityId: cfg.id, organizationId: found.organizationId, metadata: { requestId: found.id, reviewNotes: input.reviewNotes } });
-  res.json({ config: serializeMaskedWebsiteConfig(refreshed) });
 });
 
 const optionalApiPath = z
@@ -1472,7 +1347,7 @@ deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatform
   const approvedScope = safeScope(input.approvedScope, request.websiteHost);
   if (!approvedScope.includes(request.websiteHost)) throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the submitted website host');
   const approvedModules = [...new Set(input.approvedModules)];
-  if (approvedModules.some((m) => !['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
+  if (approvedModules.some((m) => !(EXECUTABLE_MODULES as readonly string[]).includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
   if (approvedModules.some((m) => !request.requestedModules.includes(m))) throw unprocessable('MODULE_SCOPE_MISMATCH', 'Only requested modules can be approved');
   const now = new Date();
   const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);

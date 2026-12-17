@@ -16,7 +16,7 @@ import { runProductionPaymentSecurityAssessment, type PaymentSecurityAssessmentR
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
-import { decryptApiAuthzConfig, decryptDbMetadataConfig, isPaymentPriceIntegrityActive, maskSecret, type ApiAuthzStoredConfig } from './website-config';
+import { decryptApiAuthzConfig, decryptDbMetadataConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 
 type ModuleExecutionStatus = {
   module: string;
@@ -116,7 +116,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           request.status !== 'APPROVED' ||
           !request.expiresAt ||
           request.expiresAt <= new Date() ||
-          !request.approvedModules?.some((module) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(module))
+          !request.approvedModules?.some((module) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY'].includes(module))
         ) {
           throw new Error('The authorization approval is missing, expired, revoked, or does not include a supported verification module');
         }
@@ -308,12 +308,11 @@ export function startDeepScanWorker(): () => Promise<void> {
         }
 
         // 1c. Payment & Price Integrity Assessment (production-safe payment/checkout
-        // security engine). This has its own authorization record separate from the
-        // website's approval — it must never run unless that record is specifically
-        // APPROVED, unexpired, and has an admin-verified target environment.
+        // security engine) — gated behind the approved modules list, same as every
+        // other optional check (SQL injection, XSS, SSRF, API security, DB metadata).
         await flushProgress('api_assessment', 'COMPLETED');
         await flushProgress('payment_assessment', 'RUNNING');
-        if (securityConfig && isPaymentPriceIntegrityActive(securityConfig)) {
+        if (approvedModules.has('PAYMENT_PRICE_INTEGRITY')) {
           try {
             const paymentPolicy = {
               allowedHostPatterns: approvedScope,
@@ -338,7 +337,7 @@ export function startDeepScanWorker(): () => Promise<void> {
               module: 'PAYMENT_SECURITY_PRODUCTION',
               label: 'Payment & Price Integrity Assessment',
               status: paymentRes.circuitBreakerTripped ? 'ERROR' : 'COMPLETED',
-              summary: `[${securityConfig.paymentPriceIntegrityEnvironment}] ${paymentRes.summary}`,
+              summary: paymentRes.summary,
               findingCount: paymentRes.findings.length,
             });
           } catch (err) {
@@ -356,7 +355,7 @@ export function startDeepScanWorker(): () => Promise<void> {
             module: 'PAYMENT_SECURITY_PRODUCTION',
             label: 'Payment & Price Integrity Assessment',
             status: 'NOT_TESTED',
-            summary: 'Not enabled: requires a separate admin-approved Payment & Price Integrity Assessment request with a verified target environment and an unexpired authorization.',
+            summary: 'Not enabled in approved scope.',
             findingCount: 0,
           });
         }
