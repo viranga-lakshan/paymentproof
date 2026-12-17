@@ -9,6 +9,7 @@ import type { ScanModule } from '../../lib/scan-modules';
 import { runPublicScan } from '../public-scan/engine';
 import { deduplicateFindings, runAdvancedApiAndGraphqlAssessment, type AdvancedApiGraphqlResult } from './api-graphql-engine';
 import { isLikelyApiEndpoint, selectApiAuthzPaths } from './api-endpoint-selector';
+import { IMPLEMENTED_DEEP_SCAN_MODULES } from './module-tags';
 import { enumerateTokenCapabilities, runReadOnlyApiAuthorizationChecks, type TokenCapabilityEntry } from './api-authz-live';
 import { runAutomatedBrowserAssessment, type BrowserAssessmentResult } from './browser-engine';
 import { runDatabaseMetadataReview } from './database-metadata';
@@ -118,7 +119,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           request.status !== 'APPROVED' ||
           !request.expiresAt ||
           request.expiresAt <= new Date() ||
-          !request.approvedModules?.some((module) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(module))
+          !request.approvedModules?.some((module) => [...IMPLEMENTED_DEEP_SCAN_MODULES].includes(module))
         ) {
           throw new Error('The authorization approval is missing, expired, revoked, or does not include a supported verification module');
         }
@@ -184,6 +185,7 @@ export function startDeepScanWorker(): () => Promise<void> {
             authConfig: decryptedApiConfig,
             maxPages: 8,
             timeoutMs: 25_000,
+            domXssProbe: approvedModules.has('DOM_XSS_BROWSER'),
           });
           for (const ep of browserAssessment.discoveredApiEndpoints) {
             if (isLikelyApiEndpoint(ep)) discoveredApiSet.add(ep);
@@ -313,7 +315,15 @@ export function startDeepScanWorker(): () => Promise<void> {
         // 1c. Production-Safe Authenticated Payment & E-commerce Security Assessment
         await flushProgress('api_assessment', 'COMPLETED');
         await flushProgress('payment_assessment', 'RUNNING');
-        try {
+        if (!approvedModules.has('PAYMENT_INTEGRITY')) {
+          moduleStatuses.push({
+            module: 'PAYMENT_SECURITY_PRODUCTION',
+            label: 'Production Payment & Checkout Security',
+            status: 'NOT_TESTED',
+            summary: 'Not enabled in approved scope (Payment & Price Integrity tag not selected).',
+            findingCount: 0,
+          });
+        } else try {
           const paymentPolicy = {
             allowedHostPatterns: approvedScope,
             allowPrivateNetworks: isLabHostAllowed(new URL(request.websiteUrl).hostname),
@@ -505,7 +515,7 @@ export function startDeepScanWorker(): () => Promise<void> {
                 // Token/API capability enumeration: "what can a hacker do with this token".
                 // Read-only sweep of discovered endpoints with and without the token.
                 let capabilityFindingCount = 0;
-                if (discovered.length > 0) {
+                if (discovered.length > 0 && approvedModules.has('TOKEN_API_CAPABILITY')) {
                   try {
                     const capRes = await enumerateTokenCapabilities({
                       baseUrl: request.websiteUrl,

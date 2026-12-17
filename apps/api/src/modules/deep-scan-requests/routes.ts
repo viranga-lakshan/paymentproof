@@ -1,5 +1,6 @@
 import { prisma, type Prisma } from '@paymentproof/database';
 import { httpUrlSchema, z } from '@paymentproof/validation';
+import { IMPLEMENTED_DEEP_SCAN_MODULES } from './module-tags';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import ipaddr from 'ipaddr.js';
@@ -26,7 +27,7 @@ import {
 } from './website-config';
 
 export const deepScanRequestsRouter = Router();
-const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA'] as const;
+const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA', 'PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'] as const;
 const approvalSchema = z.object({
   documentsReceived: z.literal(true),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
@@ -238,6 +239,9 @@ const adminCreateSchema = z.object({
   includeSsrfCallback: z.boolean().default(false),
   includeApiSecurity: z.boolean().default(false),
   includeDatabaseMetadata: z.boolean().default(false),
+  includePaymentIntegrity: z.boolean().default(false),
+  includeTokenCapability: z.boolean().default(false),
+  includeDomXss: z.boolean().default(false),
   approveImmediately: z.boolean().default(false),
   reviewNotes: z.string().trim().min(5).max(4000).optional(),
   validityDays: z.number().int().min(1).max(30).default(7),
@@ -261,7 +265,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
   const companyName = input.companyName || websiteHost || organization.name;
   const contactName = input.contactName || input.contactEmail.split('@')[0]?.slice(0, 150) || 'Authorized Contact';
   const id = randomUUID();
-  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : [])];
+  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : []), ...(input.includePaymentIntegrity ? ['PAYMENT_INTEGRITY'] : []), ...(input.includeTokenCapability ? ['TOKEN_API_CAPABILITY'] : []), ...(input.includeDomXss ? ['DOM_XSS_BROWSER'] : [])];
   if (input.approveImmediately) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
@@ -754,7 +758,7 @@ deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requir
   if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'This request is not approved or its access window has expired');
   }
-  if (!request.approvedModules?.some((module) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(module))) {
+  if (!request.approvedModules?.some((module) => [...IMPLEMENTED_DEEP_SCAN_MODULES].includes(module))) {
     throw unprocessable('MODULE_NOT_APPROVED', 'No supported verification module was included in the approved modules');
   }
 
@@ -940,6 +944,8 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(updated.ssrfCallbackEnabled ? ['SSRF_CALLBACK_SAFE'] : []),
     ...(updated.apiAuthzEnabled ? ['API_SECURITY'] : []),
     ...(updated.databaseMetadataEnabled ? ['DATABASE_METADATA'] : []),
+    // Tags without a config flag (payment / token capability / DOM XSS) are preserved as-is.
+    ...['PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'].filter((tag) => [...(Array.isArray(found.approvedModules) ? found.approvedModules : []), ...(Array.isArray(found.requestedModules) ? found.requestedModules : [])].includes(tag)),
   ];
   await prisma.deepScanRequest.update({
     where: { id: found.id },
@@ -1338,7 +1344,7 @@ deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatform
   const approvedScope = safeScope(input.approvedScope, request.websiteHost);
   if (!approvedScope.includes(request.websiteHost)) throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the submitted website host');
   const approvedModules = [...new Set(input.approvedModules)];
-  if (approvedModules.some((m) => !['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
+  if (approvedModules.some((m) => ![...IMPLEMENTED_DEEP_SCAN_MODULES].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
   if (approvedModules.some((m) => !request.requestedModules.includes(m))) throw unprocessable('MODULE_SCOPE_MISMATCH', 'Only requested modules can be approved');
   const now = new Date();
   const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);

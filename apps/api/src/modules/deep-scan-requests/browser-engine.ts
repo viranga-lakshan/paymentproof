@@ -162,6 +162,8 @@ export async function runAutomatedBrowserAssessment(input: {
   authConfig?: ApiAuthzStoredConfig | null;
   maxPages?: number;
   timeoutMs?: number;
+  /** Only run the DOM-XSS probe pass when the DOM_XSS_BROWSER tag is approved. */
+  domXssProbe?: boolean;
 }): Promise<BrowserAssessmentResult> {
   const base = new URL(input.targetUrl);
   const allowPrivate = Boolean(input.allowPrivateNetworks);
@@ -600,7 +602,7 @@ export async function runAutomatedBrowserAssessment(input: {
     // instrumented sink hits. A hit whose value came from location is a CONFIRMED
     // DOM-XSS data flow from the URL into a dangerous sink.
     const domXssSinks = new Set<string>();
-    for (const visitedPage of pagesVisited.slice(0, 5)) {
+    for (const visitedPage of input.domXssProbe === false ? [] : pagesVisited.slice(0, 5)) {
       if (Date.now() >= deadline || breaker.isTripped()) break;
       let probeUrl: string;
       try {

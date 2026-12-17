@@ -158,6 +158,9 @@ const MODULE_LABELS: Record<string, string> = {
   SSRF_CALLBACK_SAFE: 'SSRF callback verification (external callback only)',
   API_SECURITY: 'Read-only API authentication and IDOR checks',
   DATABASE_METADATA: 'Read-only PostgreSQL metadata review',
+  PAYMENT_INTEGRITY: 'Payment & price integrity (evidence-based)',
+  TOKEN_API_CAPABILITY: 'Token / API capability sweep',
+  DOM_XSS_BROWSER: 'Browser DOM-based XSS detection',
   AUTHENTICATION: 'Authentication (not implemented)',
   CONFIGURATION: 'Backend configuration (not implemented)',
   TLS_HEADERS: 'TLS and headers (covered by passive scan)',
@@ -608,6 +611,9 @@ export default function DeepScanAdminPage() {
   const [includeSsrfCallback, setIncludeSsrfCallback] = React.useState(false);
   const [includeApiSecurity, setIncludeApiSecurity] = React.useState(false);
   const [includeDatabaseMetadata, setIncludeDatabaseMetadata] = React.useState(false);
+  const [includePaymentIntegrity, setIncludePaymentIntegrity] = React.useState(true);
+  const [includeTokenCapability, setIncludeTokenCapability] = React.useState(true);
+  const [includeDomXss, setIncludeDomXss] = React.useState(true);
   const [approveImmediately, setApproveImmediately] = React.useState(true);
   const [notes, setNotes] = React.useState<Record<string, string>>({});
   const [scope, setScope] = React.useState<Record<string, string>>({});
@@ -647,6 +653,9 @@ export default function DeepScanAdminPage() {
         includeSsrfCallback,
         includeApiSecurity,
         includeDatabaseMetadata,
+        includePaymentIntegrity,
+        includeTokenCapability,
+        includeDomXss,
         approveImmediately,
       },
     }),
@@ -700,6 +709,9 @@ export default function DeepScanAdminPage() {
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSsrfCallback} onChange={(e) => setIncludeSsrfCallback(e.target.checked)} /> Also request SSRF callback verification (GET-only URL parameters; sends only to our configured public HTTPS callback receiver; no internal/private address probing).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeApiSecurity} onChange={(e) => setIncludeApiSecurity(e.target.checked)} /> Also request read-only API authentication/IDOR checks (configured by admin below).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDatabaseMetadata} onChange={(e) => setIncludeDatabaseMetadata(e.target.checked)} /> Also request read-only PostgreSQL metadata review (configured by admin below).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includePaymentIntegrity} onChange={(e) => setIncludePaymentIntegrity(e.target.checked)} /> Payment &amp; price integrity review: server-side price validation, cart/order integrity, payment verification, with captured HTTP evidence (read-only on production).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeTokenCapability} onChange={(e) => setIncludeTokenCapability(e.target.checked)} /> Token / API capability sweep: what an attacker can reach with the configured token vs. no token (read-only GETs, needs API credentials below).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDomXss} onChange={(e) => setIncludeDomXss(e.target.checked)} /> Browser DOM-based XSS detection: benign canary in the URL fragment traced into dangerous DOM sinks (nothing is sent to the server).</label>
             <label className="flex items-center gap-2 text-sm font-medium text-fg md:col-span-2"><input type="checkbox" checked={approveImmediately} onChange={(e) => setApproveImmediately(e.target.checked)} /> Approve immediately (manual authorization review already completed).</label>
             <div className="flex justify-end md:col-span-2"><Button type="submit" loading={addWebsite.isPending} disabled={!organizationId || !contactEmail.trim() || !websiteUrl.trim()}>{approveImmediately ? 'Add & approve website' : 'Add to review queue'}</Button></div>
           </form>
