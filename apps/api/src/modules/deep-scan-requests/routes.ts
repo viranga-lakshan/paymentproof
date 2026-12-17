@@ -422,6 +422,7 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
     paymentAssessment,
     browserAssessment,
     credentialVerification,
+    executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
     findings,
   });
   const snapshot = {
@@ -524,6 +525,7 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
     paymentAssessment,
     browserAssessment,
     credentialVerification,
+    executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
     findings,
   });
   res.setHeader('content-type', 'application/pdf');
@@ -1311,6 +1313,7 @@ deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requi
     paymentAssessment,
     browserAssessment,
     credentialVerification,
+    executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
     findings,
   });
   res.setHeader('content-type', 'application/pdf');

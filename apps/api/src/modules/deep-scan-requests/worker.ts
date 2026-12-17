@@ -13,6 +13,8 @@ import { enumerateTokenCapabilities, runReadOnlyApiAuthorizationChecks, type Tok
 import { runAutomatedBrowserAssessment, type BrowserAssessmentResult } from './browser-engine';
 import { runDatabaseMetadataReview } from './database-metadata';
 import { runProductionPaymentSecurityAssessment, type PaymentSecurityAssessmentResult } from './payment-security-engine';
+import { buildReportSummary, enrichFinding } from './report-model';
+import { generateExecutiveNarrative } from './report-narrative';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
@@ -579,6 +581,18 @@ export function startDeepScanWorker(): () => Promise<void> {
         await flushProgress('evidence_report', 'RUNNING');
 
         const findings = deduplicateFindings(rawFindings.map(classifyFinding));
+
+        // Executive narrative (optional SLM, deterministic fallback) for the report.
+        const enrichedForReport = findings.map(enrichFinding);
+        const reportSummary = buildReportSummary(enrichedForReport, { host: request.websiteHost, environment: paymentAssessment?.testEnvironment });
+        const executiveNarrative = await generateExecutiveNarrative({
+          host: request.websiteHost,
+          summary: reportSummary,
+          findings: enrichedForReport,
+          slmBaseUrl: config().SLM_BASE_URL,
+          slmModel: config().SLM_MODEL,
+        });
+
         let findingDelta: { new: string[]; persistent: string[]; resolved: string[] } | undefined;
         if (job.retestOfRunId) {
           const previousRuns = await prisma.$queryRawUnsafe<Array<{ results: unknown }>>(
@@ -721,6 +735,9 @@ export function startDeepScanWorker(): () => Promise<void> {
           discoveredApiEndpoints: [...discoveredApiSet].slice(0, 30),
           liveProgress,
           credentialVerification,
+          executiveNarrative,
+          riskRating: reportSummary.riskRating,
+          postureScore: reportSummary.postureScore,
           ...(tokenCapabilities.length > 0 ? { tokenCapabilities: tokenCapabilities.slice(0, 25) } : {}),
           ...(browserAssessment ? {
             browserAssessment: {

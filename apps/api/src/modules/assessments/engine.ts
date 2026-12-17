@@ -8,6 +8,7 @@ import { availabilityModule, cookiesModule, dnsModule, headersModule, scriptsMod
 import { websiteCrawlModule } from '../../lib/website-crawler';
 import { ensureLabMerchant } from '../lab-merchant/service';
 import { PP_TEST_CODES, runPpTest, type PpTestResult } from '../lab-merchant/pp-tests';
+import { knowledgeForCode } from '../deep-scan-requests/report-model';
 
 /**
  * Executes every QUEUED ScanJob for an approved, started Assessment. Called
@@ -140,6 +141,8 @@ async function storeModule(assessment: Assessment, scanJobId: string, module: Sc
 }
 
 async function createFindingFromScan(assessment: Assessment, f: ScanFinding): Promise<void> {
+  const kb = knowledgeForCode(f.code);
+  const refs = [kb.cwe, kb.owasp].filter(Boolean).join(' | ');
   await prisma.finding.create({
     data: {
       organizationId: assessment.organizationId,
@@ -147,14 +150,15 @@ async function createFindingFromScan(assessment: Assessment, f: ScanFinding): Pr
       title: f.title,
       description: f.description,
       affectedComponent: assessment.targetId,
-      technicalDetails: f.description,
-      businessImpact: `Severity ${f.severity.toLowerCase()} — see recommendation for remediation guidance.`,
+      technicalDetails: `${f.description}\n\nWhat an attacker can do: ${kb.attackerNarrative}${refs ? `\n\nReferences: ${refs}` : ''}`,
+      businessImpact: kb.attackerNarrative,
       severity: f.severity as DbSeverity,
       confidence: 'HIGH',
       status: 'CONFIRMED',
       source: 'DEEP_TEST',
+      cvssVector: kb.cvssVector ?? null,
       severityRationale: `Directly observed during an authorized deep assessment (${f.code}).`,
-      recommendation: f.recommendation,
+      recommendation: `${f.recommendation}${kb.developerRemediation && kb.developerRemediation !== f.recommendation ? `\n\nDeveloper remediation: ${kb.developerRemediation}` : ''}`,
       retestInstructions: 'Re-run this assessment after remediation; the finding must no longer be present.',
     },
   });
@@ -203,6 +207,7 @@ async function runPpGroup(assessment: Assessment, target: Target, scanJobId: str
       },
     });
     if (r.status === 'FAILED' && vulnerability) {
+      const kb = knowledgeForCode(r.testCode);
       await prisma.finding.create({
         data: {
           organizationId: assessment.organizationId,
@@ -211,12 +216,13 @@ async function runPpGroup(assessment: Assessment, target: Target, scanJobId: str
           title: vulnerability.title,
           description: vulnerability.description,
           affectedComponent: 'Mock merchant lab (payment/webhook/order logic)',
-          technicalDetails: r.observedResult,
-          businessImpact: 'Demonstrated against the built-in mock merchant lab; the same logic class, if present in the real backend, could allow an order to be marked paid, fulfilled or reconciled incorrectly.',
+          technicalDetails: `Expected: ${r.expectedResult}\nObserved: ${r.observedResult}\n\nWhat an attacker can do: ${kb.attackerNarrative}`,
+          businessImpact: `${kb.attackerNarrative} Demonstrated against the built-in mock merchant lab; the same logic class in the real backend would let an attacker get an order marked paid, fulfilled or reconciled without a correct settled payment.`,
           severity: vulnerability.defaultSeverity,
           confidence: 'HIGH',
           status: 'CONFIRMED',
           source: 'DEEP_TEST',
+          cvssVector: kb.cvssVector ?? null,
           severityRationale: `Reproduced ${r.testCode} against the mock merchant lab with its vulnerable demonstration mode enabled.`,
           recommendation: vulnerability.remediation,
           retestInstructions: vulnerability.retestGuidance,

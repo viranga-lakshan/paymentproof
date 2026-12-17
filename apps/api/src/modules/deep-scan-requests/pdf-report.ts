@@ -102,6 +102,8 @@ export function renderAssessmentPdf(input: {
     accountB?: { status?: string; detail?: string };
     browserAuth?: { status?: string; detail?: string };
   };
+  /** Optional pre-generated (possibly SLM-assisted) executive narrative; falls back to the deterministic summary. */
+  executiveNarrative?: string;
   findings: Array<Record<string, unknown>>;
 }): { bytes: Buffer; sha256: string } {
   const confirmed = input.findings.filter((f) => String(f.classification ?? '').toUpperCase() === 'CONFIRMED' || (String(f.confidence ?? '').toUpperCase() === 'HIGH' && String(f.severity ?? '').toUpperCase() !== 'INFORMATIONAL'));
@@ -127,7 +129,7 @@ export function renderAssessmentPdf(input: {
     '',
     'EXECUTIVE SUMMARY',
     `Overall Risk Rating: ${reportSummary.riskRating} | Security Posture Score: ${reportSummary.postureScore}/100`,
-    reportSummary.executiveSummary,
+    input.executiveNarrative && input.executiveNarrative.trim().length > 0 ? input.executiveNarrative : reportSummary.executiveSummary,
     ...(reportSummary.topRisks.length > 0 ? ['', 'Top Risks:', ...reportSummary.topRisks.map((r, index) => `  ${index + 1}. ${r}`)] : []),
     '',
     'SUMMARY',
