@@ -12,7 +12,7 @@ import {
 } from './production-safety-guard';
 import type { ApiAuthzStoredConfig } from './website-config';
 
-function isHostInApprovedScope(hostname: string, approvedScope: string[]): boolean {
+export function isHostInApprovedScope(hostname: string, approvedScope: string[]): boolean {
   const host = hostname.toLowerCase();
   return approvedScope.some((pattern) => {
     const p = pattern.trim().toLowerCase();
@@ -85,7 +85,7 @@ const PROVIDER_PATTERNS: Array<{ name: string; pattern: RegExp }> = [
   { name: 'Razorpay', pattern: /checkout\.razorpay\.com|Razorpay/i },
 ];
 
-const CAPTCHA_OR_MFA_RE = /(g-recaptcha|hcaptcha|cf-turnstile|verify you are human|captcha|two-factor|one-time password|enter.*otp|authenticator app)/i;
+export const CAPTCHA_OR_MFA_RE = /(g-recaptcha|hcaptcha|cf-turnstile|verify you are human|captcha|two-factor|one-time password|enter.*otp|authenticator app)/i;
 const SENSITIVE_STORAGE_KEY_RE = /(token|jwt|auth|session|secret|api_?key|password|card|cvv)/i;
 
 function isPrivateIp(ip: string): boolean {
@@ -117,7 +117,7 @@ function sanitizeHeaderMap(headers: Record<string, string>): Record<string, stri
   return out;
 }
 
-async function isDestinationAllowed(
+export async function isDestinationAllowed(
   urlStr: string,
   approvedScope: string[],
   allowPrivateNetworks: boolean,

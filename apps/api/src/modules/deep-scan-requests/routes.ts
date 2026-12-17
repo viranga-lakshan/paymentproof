@@ -17,6 +17,8 @@ import { PublicScanError, runPublicScan } from '../public-scan/engine';
 import { renderAssessmentPdf } from './pdf-report';
 import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
 import { refreshSessionLoginCredentials } from './session-login';
+import { discoverLoginFlow } from './login-flow-discovery';
+import { isLabHostAllowed } from '../../lib/network';
 import { runDatabaseMetadataReview } from './database-metadata';
 import {
   decryptApiAuthzConfig,
@@ -1074,6 +1076,46 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     metadata: { requestId: found.id, authType: input.authType, encryptedAtRest: true, secretsLogged: false },
   });
   res.json({ config: serializeMaskedWebsiteConfig(updated) });
+});
+
+const discoverLoginSchema = z.object({
+  email: z.string().trim().max(254).optional(),
+  password: z.string().max(500).optional(),
+  loginPageHint: optionalApiPath,
+});
+
+deepScanRequestsRouter.post('/admin/:id/discover-login', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const input = parse(discoverLoginSchema, req.body);
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  const cfgRow = await prisma.websiteSecurityConfig.findUnique({ where: { requestId: found.id } });
+  const approvedScope = Array.isArray(cfgRow?.approvedScope) ? (cfgRow.approvedScope as string[]) : [found.websiteHost];
+  const prev = cfgRow?.apiAuthzConfigured && cfgRow.apiAuthzConfigEnc ? decryptApiAuthzConfig(found.id, cfgRow.apiAuthzConfigEnc) : null;
+  const email = input.email || prev?.accountAEmail;
+  const password = input.password || prev?.accountAPassword;
+  if (!email || !password) {
+    throw unprocessable('TEST_ACCOUNT_REQUIRED', 'Provide the test account email and password to discover the login flow with.');
+  }
+
+  const discovery = await discoverLoginFlow({
+    baseUrl: found.websiteUrl,
+    approvedScope,
+    email,
+    password,
+    allowPrivateNetworks: isLabHostAllowed(found.websiteHost),
+    loginPageHint: input.loginPageHint || undefined,
+  });
+
+  await audit(req, {
+    action: 'deepscan.admin_login_discovery',
+    entityType: 'DeepScanRequest',
+    entityId: found.id,
+    organizationId: found.organizationId,
+    metadata: { requestId: found.id, success: discovery.success, loginPath: discovery.loginPath ?? null, triedPages: discovery.triedPages ?? [] },
+  });
+
+  res.json({ discovery });
 });
 
 deepScanRequestsRouter.post('/admin/:id/verify-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {

@@ -393,6 +393,43 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     onError: (err) => setFeedback(err instanceof Error ? err.message : 'Failed to verify credentials'),
   });
 
+  const discoverLogin = useMutation({
+    mutationFn: () =>
+      api<{
+        discovery: {
+          success: boolean;
+          loginPath?: string;
+          loginEmailField?: string;
+          loginPasswordField?: string;
+          loginTokenJsonPath?: string;
+          loginTokenHeaderName?: string;
+          cookieBased?: boolean;
+          triedPages?: string[];
+          error?: string;
+        };
+      }>(`/deep-scan-requests/admin/${item.id}/discover-login`, {
+        method: 'POST',
+        org: false,
+        body: { email: accountAEmail.trim() || undefined, password: accountAPassword || undefined },
+      }),
+    onSuccess: (res) => {
+      const d = res.discovery;
+      if (!d.success) {
+        setFeedback(`Login discovery failed: ${d.error ?? 'unknown error'}${d.triedPages?.length ? ` (tried: ${d.triedPages.join(', ')})` : ''}`);
+        return;
+      }
+      if (d.loginPath) setLoginPath(d.loginPath);
+      if (d.loginEmailField) setLoginEmailField(d.loginEmailField);
+      if (d.loginPasswordField) setLoginPasswordField(d.loginPasswordField);
+      if (d.loginTokenJsonPath) setLoginTokenJsonPath(d.loginTokenJsonPath);
+      if (d.loginTokenHeaderName) setLoginTokenHeaderName(d.loginTokenHeaderName);
+      setFeedback(
+        `Discovered the login flow (${d.loginPath}). Review the fields below, then click "Update encrypted API credentials" to save.${d.cookieBased ? ' Token appears to be a session cookie.' : ''}`,
+      );
+    },
+    onError: (err) => setFeedback(err instanceof Error ? err.message : 'Failed to discover the login flow'),
+  });
+
   const saveDbConfig = useMutation({
     mutationFn: () =>
       api(`/deep-scan-requests/admin/${item.id}/database-config`, {
@@ -620,8 +657,17 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           {authType === 'SESSION_LOGIN' && (
             <div className="space-y-2 rounded-md border border-border/70 bg-card/40 p-2.5">
               <p className="text-[11px] text-muted">
-                Describe this site&apos;s own login API once; a fresh token is then fetched automatically for every test or scan instead of being pasted in by hand.{cfg?.apiAuthz.ownerTokenMask ? ` Last token: ${cfg.apiAuthz.ownerTokenMask}.` : ''}
+                Describe this site&apos;s own login API once; a fresh token is then fetched automatically for every test or scan instead of being pasted in by hand.{cfg?.apiAuthz.ownerTokenMask ? ` Last token: ${cfg.apiAuthz.ownerTokenMask}.` : ''} The grey text in each box below is only an example — type the real value, it is not filled in for you.
               </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={discoverLogin.isPending}
+                disabled={!accountAEmail.trim() || (!accountAPassword && !cfg?.apiAuthz.hasAccountAPassword)}
+                onClick={() => discoverLogin.mutate()}
+              >
+                Discover login automatically (uses the browser to log in as Test account A and read off the API shape)
+              </Button>
               <div className="grid gap-2 md:grid-cols-2">
                 <Field id={`${item.id}-login-path`} label="Login endpoint (POST path)"><Input placeholder="/api/auth/login" value={loginPath} onChange={(e) => setLoginPath(e.target.value)} /></Field>
                 <Field id={`${item.id}-login-email-field`} label="Email field name in login request body"><Input placeholder="email" value={loginEmailField} onChange={(e) => setLoginEmailField(e.target.value)} /></Field>
