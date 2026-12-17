@@ -19,6 +19,9 @@ type MaskedConfig = {
   ssrfCallbackEnabled: boolean;
   apiAuthzEnabled: boolean;
   databaseMetadataEnabled: boolean;
+  paymentIntegrityEnabled?: boolean;
+  tokenCapabilityEnabled?: boolean;
+  domXssEnabled?: boolean;
   approvedScope: string[];
   dbConnectionTimeoutMs: number;
   ssrfCallbackServiceConfigured: boolean;
@@ -174,6 +177,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [ssrfCallbackEnabled, setSsrfCallbackEnabled] = React.useState(cfg?.ssrfCallbackEnabled ?? false);
   const [apiAuthzEnabled, setApiAuthzEnabled] = React.useState(cfg?.apiAuthzEnabled ?? false);
   const [databaseMetadataEnabled, setDatabaseMetadataEnabled] = React.useState(cfg?.databaseMetadataEnabled ?? false);
+  const [paymentIntegrityEnabled, setPaymentIntegrityEnabled] = React.useState(cfg?.paymentIntegrityEnabled ?? false);
+  const [tokenCapabilityEnabled, setTokenCapabilityEnabled] = React.useState(cfg?.tokenCapabilityEnabled ?? false);
+  const [domXssEnabled, setDomXssEnabled] = React.useState(cfg?.domXssEnabled ?? false);
   const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
   const [dbTimeoutMs, setDbTimeoutMs] = React.useState(cfg?.dbConnectionTimeoutMs ?? 5000);
   const [editCompanyName, setEditCompanyName] = React.useState(item.companyName);
@@ -211,6 +217,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     setSsrfCallbackEnabled(cfg.ssrfCallbackEnabled);
     setApiAuthzEnabled(cfg.apiAuthzEnabled);
     setDatabaseMetadataEnabled(cfg.databaseMetadataEnabled);
+    setPaymentIntegrityEnabled(cfg.paymentIntegrityEnabled ?? false);
+    setTokenCapabilityEnabled(cfg.tokenCapabilityEnabled ?? false);
+    setDomXssEnabled(cfg.domXssEnabled ?? false);
     setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
     setDbTimeoutMs(cfg.dbConnectionTimeoutMs ?? 5000);
     if (cfg.apiAuthz.configured) {
@@ -257,6 +266,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           ssrfCallbackEnabled,
           apiAuthzEnabled,
           databaseMetadataEnabled,
+          paymentIntegrityEnabled,
+          tokenCapabilityEnabled,
+          domXssEnabled,
           approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
           dbConnectionTimeoutMs: dbTimeoutMs,
           companyName: editCompanyName.trim() || undefined,
@@ -382,6 +394,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={ssrfCallbackEnabled} onChange={(e) => setSsrfCallbackEnabled(e.target.checked)} /> SSRF Callback Verification <Badge tone={cfg?.ssrfCallbackServiceConfigured ? 'ok' : 'warn'}>{cfg?.ssrfCallbackServiceConfigured ? 'READY' : 'CONFIGURATION MISSING'}</Badge></label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={apiAuthzEnabled} onChange={(e) => setApiAuthzEnabled(e.target.checked)} /> API Auth / IDOR Testing</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={databaseMetadataEnabled} onChange={(e) => setDatabaseMetadataEnabled(e.target.checked)} /> PostgreSQL Metadata Review</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={paymentIntegrityEnabled} onChange={(e) => setPaymentIntegrityEnabled(e.target.checked)} /> Payment &amp; Price Integrity Review</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={tokenCapabilityEnabled} onChange={(e) => setTokenCapabilityEnabled(e.target.checked)} /> Token / API Capability Sweep</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={domXssEnabled} onChange={(e) => setDomXssEnabled(e.target.checked)} /> Browser DOM-based XSS Detection</label>
           </div>
           <div className="grid gap-2 md:grid-cols-2">
             <Field id={`${item.id}-cfg-company`} label="Company name"><Input value={editCompanyName} onChange={(e) => setEditCompanyName(e.target.value)} /></Field>
@@ -672,7 +687,7 @@ export default function DeepScanAdminPage() {
       body: {
         documentsReceived: received[item.id] === true,
         approvedScope: (scope[item.id] || item.websiteHost).split(',').map((x) => x.trim()).filter(Boolean),
-        approvedModules: item.requestedModules.filter((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m)),
+        approvedModules: item.requestedModules.filter((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'].includes(m)),
         reviewNotes,
         validityDays: 7,
       },
@@ -755,7 +770,7 @@ export default function DeepScanAdminPage() {
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={received[item.id] ?? false} onChange={(e) => setReceived((s) => ({ ...s, [item.id]: e.target.checked }))} /> Authorization document received and manually reviewed</label>
                   <div className="flex flex-wrap justify-end gap-2 md:col-span-2">
                     <Button variant="secondary" onClick={() => reject.mutate(item)} loading={reject.isPending}>Reject</Button>
-                    <Button onClick={() => approve.mutate({ item, reviewNotes: notes[item.id] || '' })} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
+                    <Button onClick={() => approve.mutate({ item, reviewNotes: notes[item.id] || '' })} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'].includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
                   </div>
                 </div>
               )}

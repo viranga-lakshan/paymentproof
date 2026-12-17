@@ -865,7 +865,8 @@ deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async 
         ...row,
         discoveredApiEndpoints,
         latestRun,
-        securityConfig: cfg ? serializeMaskedWebsiteConfig(cfg) : {
+        securityConfig: cfg ? { ...serializeMaskedWebsiteConfig(cfg), ...extraModuleFlags(row) } : {
+          ...extraModuleFlags(row),
           requestId: row.id,
           passiveScanId: null,
           sqlInjectionEnabled: Boolean(row.approvedModules?.includes('SQL_INJECTION_SAFE')),
@@ -893,12 +894,27 @@ deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async 
   });
 });
 
+/** Tags that have no WebsiteSecurityConfig column; their state lives in the request's module lists. */
+function extraModuleFlags(row: { approvedModules?: unknown; requestedModules?: unknown }) {
+  const approved = Array.isArray(row.approvedModules) ? (row.approvedModules as unknown[]) : [];
+  const requested = Array.isArray(row.requestedModules) ? (row.requestedModules as unknown[]) : [];
+  const active = approved.length > 0 ? approved : requested;
+  return {
+    paymentIntegrityEnabled: active.includes('PAYMENT_INTEGRITY'),
+    tokenCapabilityEnabled: active.includes('TOKEN_API_CAPABILITY'),
+    domXssEnabled: active.includes('DOM_XSS_BROWSER'),
+  };
+}
+
 const adminConfigSchema = z.object({
   sqlInjectionEnabled: z.boolean(),
   xssReflectionEnabled: z.boolean(),
   ssrfCallbackEnabled: z.boolean(),
   apiAuthzEnabled: z.boolean(),
   databaseMetadataEnabled: z.boolean(),
+  paymentIntegrityEnabled: z.boolean().optional(),
+  tokenCapabilityEnabled: z.boolean().optional(),
+  domXssEnabled: z.boolean().optional(),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20).optional(),
   dbConnectionTimeoutMs: z.number().int().min(1000).max(15000).optional(),
   companyName: z.string().trim().min(2).max(200).optional(),
@@ -912,7 +928,7 @@ deepScanRequestsRouter.get('/admin/:id/config', requireAuth(), requirePlatformAd
   const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
   if (!found) throw notFound('Deep scan request');
   const cfg = await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
-  res.json({ config: serializeMaskedWebsiteConfig(cfg) });
+  res.json({ config: { ...serializeMaskedWebsiteConfig(cfg), ...extraModuleFlags(found) } });
 });
 
 deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -944,8 +960,10 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(updated.ssrfCallbackEnabled ? ['SSRF_CALLBACK_SAFE'] : []),
     ...(updated.apiAuthzEnabled ? ['API_SECURITY'] : []),
     ...(updated.databaseMetadataEnabled ? ['DATABASE_METADATA'] : []),
-    // Tags without a config flag (payment / token capability / DOM XSS) are preserved as-is.
-    ...['PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'].filter((tag) => [...(Array.isArray(found.approvedModules) ? found.approvedModules : []), ...(Array.isArray(found.requestedModules) ? found.requestedModules : [])].includes(tag)),
+    // Tags without a config column: take the submitted flag, else keep the current state.
+    ...(input.paymentIntegrityEnabled ?? extraModuleFlags(found).paymentIntegrityEnabled ? ['PAYMENT_INTEGRITY'] : []),
+    ...(input.tokenCapabilityEnabled ?? extraModuleFlags(found).tokenCapabilityEnabled ? ['TOKEN_API_CAPABILITY'] : []),
+    ...(input.domXssEnabled ?? extraModuleFlags(found).domXssEnabled ? ['DOM_XSS_BROWSER'] : []),
   ];
   await prisma.deepScanRequest.update({
     where: { id: found.id },
@@ -965,7 +983,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     organizationId: found.organizationId,
     metadata: { requestId: found.id, modulesList, approvedScope: scope },
   });
-  res.json({ config: serializeMaskedWebsiteConfig(updated) });
+  res.json({ config: { ...serializeMaskedWebsiteConfig(updated), ...extraModuleFlags({ approvedModules: modulesList, requestedModules: modulesList }) } });
 });
 
 const optionalApiPath = z

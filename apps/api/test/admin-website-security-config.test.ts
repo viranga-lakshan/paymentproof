@@ -183,4 +183,33 @@ describe('admin-controlled website security configuration & orchestration', () =
       await site.close();
     }
   }, 45_000);
+
+  it('lets an admin enable, keep and disable payment / token-capability / DOM-XSS tags on an existing website', async () => {
+    const admin = await signupWithOrg('Tag Toggle Org');
+    await enableMfa(admin);
+    await prisma.user.update({ where: { id: admin.userId! }, data: { platformRole: 'SUPER_ADMIN' } });
+    const reqRecord = await createApprovedScanRequest(admin, {
+      websiteUrl: 'https://tags.example.test',
+      approvedModules: ['PASSIVE_WEBSITE_SCAN'],
+    });
+    const base = { sqlInjectionEnabled: false, xssReflectionEnabled: false, ssrfCallbackEnabled: false, apiAuthzEnabled: false, databaseMetadataEnabled: false };
+    const url = `/api/v1/deep-scan-requests/admin/${reqRecord.id}/config`;
+    const modulesOf = async () => ((await prisma.deepScanRequest.findUnique({ where: { id: reqRecord.id } }))!.approvedModules as string[]);
+
+    const enabled = await call(admin, 'put', url, { ...base, paymentIntegrityEnabled: true, tokenCapabilityEnabled: true, domXssEnabled: true }).expect(200);
+    expect(enabled.body.config).toMatchObject({ paymentIntegrityEnabled: true, tokenCapabilityEnabled: true, domXssEnabled: true });
+    expect(await modulesOf()).toEqual(expect.arrayContaining(['PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER']));
+
+    // A later save that omits the flags must not silently drop them.
+    await call(admin, 'put', url, { ...base, sqlInjectionEnabled: true }).expect(200);
+    expect(await modulesOf()).toEqual(expect.arrayContaining(['PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER', 'SQL_INJECTION_SAFE']));
+    const read = await call(admin, 'get', url).expect(200);
+    expect(read.body.config).toMatchObject({ paymentIntegrityEnabled: true, domXssEnabled: true });
+
+    // Explicit false removes a tag.
+    await call(admin, 'put', url, { ...base, paymentIntegrityEnabled: false }).expect(200);
+    const after = await modulesOf();
+    expect(after).not.toContain('PAYMENT_INTEGRITY');
+    expect(after).toContain('DOM_XSS_BROWSER');
+  }, 45_000);
 });
