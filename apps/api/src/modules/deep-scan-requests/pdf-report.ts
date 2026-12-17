@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { redactSensitiveText } from './production-safety-guard';
+import { buildReportSummary, enrichFinding, type EnrichedFinding } from './report-model';
 
 function pdfEscape(value: string): string {
   return value.replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)').replace(/[^\x20-\x7E]/g, '?');
@@ -107,6 +108,12 @@ export function renderAssessmentPdf(input: {
   const potential = input.findings.filter((f) => !confirmed.includes(f) && String(f.severity ?? '').toUpperCase() !== 'INFORMATIONAL');
   const informational = input.findings.filter((f) => !confirmed.includes(f) && !potential.includes(f));
 
+  // Professional report model: enrich every finding with attacker narrative,
+  // reproduction, CWE/OWASP/CVSS and developer remediation, and derive the
+  // executive summary + overall risk rating.
+  const enrichedAll = input.findings.map(enrichFinding);
+  const reportSummary = buildReportSummary(enrichedAll, { host: input.host, environment: input.paymentAssessment?.testEnvironment });
+
   const lines = [
     input.title,
     'PaymentProof - Authorized Security Assessment',
@@ -117,6 +124,11 @@ export function renderAssessmentPdf(input: {
     `Status: ${input.status}`,
     `Generated: ${input.generatedAt.toISOString()}`,
     `Counts: Confirmed=${confirmed.length}, Potential=${potential.length}, Informational=${informational.length}`,
+    '',
+    'EXECUTIVE SUMMARY',
+    `Overall Risk Rating: ${reportSummary.riskRating} | Security Posture Score: ${reportSummary.postureScore}/100`,
+    reportSummary.executiveSummary,
+    ...(reportSummary.topRisks.length > 0 ? ['', 'Top Risks:', ...reportSummary.topRisks.map((r, index) => `  ${index + 1}. ${r}`)] : []),
     '',
     'SUMMARY',
     input.summary,
@@ -237,16 +249,19 @@ export function renderAssessmentPdf(input: {
       return;
     }
     for (const [index, finding] of items.entries()) {
-      const occ = Number(finding.occurrenceCount ?? 1);
-      const evRec = finding.evidenceRecord && typeof finding.evidenceRecord === 'object' ? (finding.evidenceRecord as Record<string, unknown>) : null;
+      const e: EnrichedFinding = enrichFinding(finding);
+      const occ = e.occurrenceCount;
       lines.push(
-        `${index + 1}. [${String(finding.severity ?? 'UNRATED')} | ${String(finding.confidence ?? 'MEDIUM')}] ${String(finding.title ?? finding.code ?? 'Finding')}${occ > 1 ? ` (grouped x${occ})` : ''}`,
-        ...(finding.endpoint ? [`Endpoint: ${String(finding.method ?? 'GET')} ${String(finding.endpoint)}`] : []),
-        String(finding.description ?? ''),
-        ...(finding.technicalImpact ? [`Impact: ${String(finding.technicalImpact)}`] : []),
-        ...(finding.reproduction ? [`Reproduction: ${String(finding.reproduction)}`] : []),
-        ...formatEvidenceLines(finding.evidence, evRec),
-        `Recommendation: ${String(finding.recommendation ?? 'Manual review required.')}`,
+        `${index + 1}. [${e.severity} | ${e.confidence} | ${e.classification}] ${e.title}${occ > 1 ? ` (grouped x${occ})` : ''}`,
+        ...(e.cwe || e.owasp ? [`Classification: ${[e.cwe, e.owasp].filter(Boolean).join(' | ')}`] : []),
+        ...(e.cvssVector ? [`CVSS: ${e.cvssVector}`] : []),
+        ...(e.endpoint ? [`Affected: ${e.method ?? 'GET'} ${e.endpoint}`] : []),
+        e.description,
+        `What an attacker can do: ${e.attackerNarrative}`,
+        'Reproduction:',
+        ...e.reproductionSteps.map((step, stepIndex) => `  ${stepIndex + 1}. ${step}`),
+        ...formatEvidenceLines(e.evidence, e.evidenceRecord ?? null),
+        `Developer Remediation: ${e.developerRemediation}`,
         '',
       );
     }
