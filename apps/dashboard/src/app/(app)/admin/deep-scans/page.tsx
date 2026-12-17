@@ -42,6 +42,17 @@ type MaskedConfig = {
     approvedHostPort?: string;
     timeoutMs?: number;
   };
+  paymentPriceIntegrity: {
+    requested: boolean;
+    status: 'NOT_REQUESTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+    environment: 'DEVELOPMENT' | 'STAGING' | 'PRODUCTION' | null;
+    requestedAt: string | null;
+    reviewNotes: string | null;
+    approvedById: string | null;
+    approvedAt: string | null;
+    rejectedAt: string | null;
+    expiresAt: string | null;
+  };
 };
 
 type CredentialVerificationSummary = {
@@ -174,6 +185,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [editContactName, setEditContactName] = React.useState(item.contactName);
   const [editContactEmail, setEditContactEmail] = React.useState(item.contactEmail);
   const [editDocRef, setEditDocRef] = React.useState(item.documentReference ?? '');
+
+  const [paymentEnvironment, setPaymentEnvironment] = React.useState<'DEVELOPMENT' | 'STAGING' | 'PRODUCTION' | ''>(cfg?.paymentPriceIntegrity.environment ?? '');
+  const [paymentReviewNotes, setPaymentReviewNotes] = React.useState('');
+  React.useEffect(() => { setPaymentEnvironment(cfg?.paymentPriceIntegrity.environment ?? ''); }, [cfg?.paymentPriceIntegrity.environment]);
 
   const [authType, setAuthType] = React.useState<'BEARER' | 'COOKIE' | 'API_KEY' | 'BASIC' | 'SESSION_LOGIN'>(cfg?.apiAuthz.authType ?? 'BEARER');
   const [unauthenticatedPath, setUnauthenticatedPath] = React.useState(cfg?.apiAuthz.unauthenticatedPath ?? '/api/me');
@@ -346,6 +361,23 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     },
   });
 
+  const requestPaymentIntegrity = useMutation({
+    mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/payment-integrity/request`, { method: 'POST', org: false, body: {} }),
+    onSuccess: async () => { setFeedback('Payment & Price Integrity Assessment requested.'); await onUpdated(); },
+  });
+  const setPaymentEnvironmentMutation = useMutation({
+    mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/payment-integrity/environment`, { method: 'PUT', org: false, body: { environment: paymentEnvironment } }),
+    onSuccess: async () => { setFeedback('Target environment saved.'); await onUpdated(); },
+  });
+  const approvePaymentIntegrity = useMutation({
+    mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/payment-integrity/approve`, { method: 'POST', org: false, body: { reviewNotes: paymentReviewNotes, validityDays: 7 } }),
+    onSuccess: async () => { setPaymentReviewNotes(''); setFeedback('Payment & Price Integrity Assessment approved.'); await onUpdated(); },
+  });
+  const rejectPaymentIntegrity = useMutation({
+    mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/payment-integrity/reject`, { method: 'POST', org: false, body: { reviewNotes: paymentReviewNotes || 'Payment & Price Integrity Assessment rejected after manual review.' } }),
+    onSuccess: async () => { setPaymentReviewNotes(''); setFeedback('Payment & Price Integrity Assessment rejected.'); await onUpdated(); },
+  });
+
   const startOrchestration = useMutation({
     mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/start-orchestration`, { method: 'POST', org: false, body: {} }),
     onSuccess: async () => {
@@ -364,7 +396,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
         <span className="text-xs text-muted">Admin only · encrypted at rest</span>
       </summary>
       <div className="mt-4 space-y-4 border-t border-border pt-3">
-        <FormError error={saveConfig.error ?? saveApiCreds.error ?? deleteApiCreds.error ?? saveDbConfig.error ?? deleteDbConfig.error ?? startOrchestration.error} />
+        <FormError error={saveConfig.error ?? saveApiCreds.error ?? deleteApiCreds.error ?? saveDbConfig.error ?? deleteDbConfig.error ?? startOrchestration.error ?? requestPaymentIntegrity.error ?? setPaymentEnvironmentMutation.error ?? approvePaymentIntegrity.error ?? rejectPaymentIntegrity.error} />
         {feedback && <p className="text-xs text-ok">{feedback}</p>}
 
         {/* Module & Scope Config */}
@@ -560,6 +592,79 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             </Button>
           </div>
         </div>
+
+        {/* Payment & Price Integrity Assessment — separate request/approval lifecycle */}
+        <div className="space-y-2 rounded-md border border-border bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">Payment &amp; Price Integrity Assessment</h4>
+            <Badge
+              tone={
+                cfg?.paymentPriceIntegrity.status === 'APPROVED' ? 'ok'
+                : cfg?.paymentPriceIntegrity.status === 'PENDING_APPROVAL' ? 'warn'
+                : cfg?.paymentPriceIntegrity.status === 'REJECTED' || cfg?.paymentPriceIntegrity.status === 'EXPIRED' ? 'danger'
+                : 'neutral'
+              }
+            >
+              {(cfg?.paymentPriceIntegrity.status ?? 'NOT_REQUESTED').replaceAll('_', ' ')}
+            </Badge>
+          </div>
+          <p className="text-[11px] text-muted">
+            Server-side price validation, cart/order integrity, payment verification and webhook security checks. Requires its own scope approval — never granted automatically when the website is approved.
+          </p>
+
+          {(!cfg || cfg.paymentPriceIntegrity.status === 'NOT_REQUESTED' || cfg.paymentPriceIntegrity.status === 'REJECTED' || cfg.paymentPriceIntegrity.status === 'EXPIRED') && (
+            <div className="flex justify-end">
+              <Button size="sm" variant="secondary" loading={requestPaymentIntegrity.isPending} onClick={() => requestPaymentIntegrity.mutate()}>
+                {cfg?.paymentPriceIntegrity.status === 'REJECTED' || cfg?.paymentPriceIntegrity.status === 'EXPIRED' ? 'Re-request assessment' : 'Request Payment & Price Integrity Assessment'}
+              </Button>
+            </div>
+          )}
+
+          {cfg?.paymentPriceIntegrity.status === 'PENDING_APPROVAL' && (
+            <div className="space-y-2">
+              <div className="grid gap-2 md:grid-cols-2">
+                <Field id={`${item.id}-pay-env`} label="Target environment (admin-verified)">
+                  <select
+                    className="h-9 w-full rounded-md border border-border bg-bg px-2 text-xs"
+                    value={paymentEnvironment}
+                    onChange={(e) => setPaymentEnvironment(e.target.value as 'DEVELOPMENT' | 'STAGING' | 'PRODUCTION')}
+                  >
+                    <option value="">Select environment...</option>
+                    <option value="DEVELOPMENT">DEVELOPMENT</option>
+                    <option value="STAGING">STAGING</option>
+                    <option value="PRODUCTION">PRODUCTION (read-only testing)</option>
+                  </select>
+                </Field>
+                <div className="flex items-end">
+                  <Button size="sm" variant="secondary" loading={setPaymentEnvironmentMutation.isPending} disabled={!paymentEnvironment} onClick={() => setPaymentEnvironmentMutation.mutate()}>
+                    Save environment
+                  </Button>
+                </div>
+              </div>
+              {!cfg.paymentPriceIntegrity.environment && (
+                <p className="text-[11px] text-warn">Select and save the target environment before this assessment can be approved.</p>
+              )}
+              <Field id={`${item.id}-pay-notes`} label="Review notes (required to approve or reject)">
+                <Textarea rows={2} value={paymentReviewNotes} onChange={(e) => setPaymentReviewNotes(e.target.value)} />
+              </Field>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button size="sm" variant="secondary" loading={rejectPaymentIntegrity.isPending} disabled={paymentReviewNotes.trim().length < 5} onClick={() => rejectPaymentIntegrity.mutate()}>
+                  Reject
+                </Button>
+                <Button size="sm" loading={approvePaymentIntegrity.isPending} disabled={!cfg.paymentPriceIntegrity.environment || paymentReviewNotes.trim().length < 5} onClick={() => approvePaymentIntegrity.mutate()}>
+                  Approve assessment
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {cfg?.paymentPriceIntegrity.status === 'APPROVED' && (
+            <p className="text-[11px] text-muted">
+              Environment: <strong>{cfg.paymentPriceIntegrity.environment}</strong> · Approved {cfg.paymentPriceIntegrity.approvedAt ? new Date(cfg.paymentPriceIntegrity.approvedAt).toLocaleString() : ''}
+              {cfg.paymentPriceIntegrity.expiresAt ? ` · Expires ${new Date(cfg.paymentPriceIntegrity.expiresAt).toLocaleString()}` : ''}
+            </p>
+          )}
+        </div>
       </div>
     </details>
   );
@@ -578,6 +683,7 @@ export default function DeepScanAdminPage() {
   const [includeSsrfCallback, setIncludeSsrfCallback] = React.useState(false);
   const [includeApiSecurity, setIncludeApiSecurity] = React.useState(false);
   const [includeDatabaseMetadata, setIncludeDatabaseMetadata] = React.useState(false);
+  const [includePaymentPriceIntegrity, setIncludePaymentPriceIntegrity] = React.useState(false);
   const [approveImmediately, setApproveImmediately] = React.useState(true);
   const [notes, setNotes] = React.useState<Record<string, string>>({});
   const [scope, setScope] = React.useState<Record<string, string>>({});
@@ -617,12 +723,13 @@ export default function DeepScanAdminPage() {
         includeSsrfCallback,
         includeApiSecurity,
         includeDatabaseMetadata,
+        includePaymentPriceIntegrity,
         approveImmediately,
       },
     }),
     onSuccess: async () => {
       setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl(''); setDocumentReference('');
-      setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false); setIncludeDatabaseMetadata(false);
+      setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false); setIncludeDatabaseMetadata(false); setIncludePaymentPriceIntegrity(false);
       await refresh();
     },
   });
@@ -670,6 +777,7 @@ export default function DeepScanAdminPage() {
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSsrfCallback} onChange={(e) => setIncludeSsrfCallback(e.target.checked)} /> Also request SSRF callback verification (GET-only URL parameters; sends only to our configured public HTTPS callback receiver; no internal/private address probing).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeApiSecurity} onChange={(e) => setIncludeApiSecurity(e.target.checked)} /> Also request read-only API authentication/IDOR checks (configured by admin below).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDatabaseMetadata} onChange={(e) => setIncludeDatabaseMetadata(e.target.checked)} /> Also request read-only PostgreSQL metadata review (configured by admin below).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includePaymentPriceIntegrity} onChange={(e) => setIncludePaymentPriceIntegrity(e.target.checked)} /> Also request Payment &amp; Price Integrity Assessment (server-side price validation, cart/order integrity, payment verification and webhook security checks; requires separate scope approval).</label>
             <label className="flex items-center gap-2 text-sm font-medium text-fg md:col-span-2"><input type="checkbox" checked={approveImmediately} onChange={(e) => setApproveImmediately(e.target.checked)} /> Approve immediately (manual authorization review already completed).</label>
             <div className="flex justify-end md:col-span-2"><Button type="submit" loading={addWebsite.isPending} disabled={!organizationId || !contactEmail.trim() || !websiteUrl.trim()}>{approveImmediately ? 'Add & approve website' : 'Add to review queue'}</Button></div>
           </form>
@@ -701,6 +809,13 @@ export default function DeepScanAdminPage() {
                 {item.requestedModules.map((m) => <Badge key={m}>{MODULE_LABELS[m] ?? m}</Badge>)}
                 {item.securityConfig?.apiAuthz.configured && <Badge tone="ok">API credentials configured</Badge>}
                 {item.securityConfig?.dbMetadata.configured && <Badge tone="ok">DB connector configured</Badge>}
+                {item.securityConfig?.paymentPriceIntegrity.status === 'PENDING_APPROVAL' && <Badge tone="warn">PAYMENT INTEGRITY REQUESTED</Badge>}
+                {item.securityConfig?.paymentPriceIntegrity.status === 'APPROVED' && <Badge tone="ok">PAYMENT INTEGRITY APPROVED</Badge>}
+                {item.securityConfig?.paymentPriceIntegrity.status === 'REJECTED' && <Badge tone="danger">PAYMENT INTEGRITY REJECTED</Badge>}
+                {item.securityConfig?.paymentPriceIntegrity.status === 'EXPIRED' && <Badge tone="danger">PAYMENT INTEGRITY EXPIRED</Badge>}
+                {item.securityConfig?.paymentPriceIntegrity.environment === 'DEVELOPMENT' && <Badge tone="neutral">DEVELOPMENT</Badge>}
+                {item.securityConfig?.paymentPriceIntegrity.environment === 'STAGING' && <Badge tone="neutral">STAGING</Badge>}
+                {item.securityConfig?.paymentPriceIntegrity.environment === 'PRODUCTION' && <Badge tone="danger">PRODUCTION – READ ONLY</Badge>}
               </div>
               <p className="text-xs text-muted">Email document reference: {item.documentReference || 'Not supplied'}</p>
 

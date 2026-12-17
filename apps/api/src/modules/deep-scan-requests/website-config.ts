@@ -24,6 +24,37 @@ export type DbMetadataStoredConfig = {
   timeoutMs: number;
 };
 
+export const PAYMENT_PRICE_INTEGRITY_ENVIRONMENTS = ['DEVELOPMENT', 'STAGING', 'PRODUCTION'] as const;
+export type PaymentPriceIntegrityEnvironment = (typeof PAYMENT_PRICE_INTEGRITY_ENVIRONMENTS)[number];
+
+export type PaymentPriceIntegrityStatus = 'NOT_REQUESTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+
+/**
+ * The feature's stored status plus expiry date don't always agree — an
+ * APPROVED row whose expiresAt has passed is effectively EXPIRED. Every
+ * caller (admin UI, worker gating) must reason about the *effective* status,
+ * not the raw column, so this is the single place that reconciles the two.
+ */
+export function paymentPriceIntegrityEffectiveStatus(cfgRow: {
+  paymentPriceIntegrityStatus: string;
+  paymentPriceIntegrityExpiresAt: Date | null;
+}): PaymentPriceIntegrityStatus {
+  const status = cfgRow.paymentPriceIntegrityStatus as PaymentPriceIntegrityStatus;
+  if (status === 'APPROVED' && (!cfgRow.paymentPriceIntegrityExpiresAt || cfgRow.paymentPriceIntegrityExpiresAt <= new Date())) {
+    return 'EXPIRED';
+  }
+  return status;
+}
+
+/** True only when the feature is approved, unexpired, and an environment has been selected. */
+export function isPaymentPriceIntegrityActive(cfgRow: {
+  paymentPriceIntegrityStatus: string;
+  paymentPriceIntegrityExpiresAt: Date | null;
+  paymentPriceIntegrityEnvironment: string | null;
+}): boolean {
+  return paymentPriceIntegrityEffectiveStatus(cfgRow) === 'APPROVED' && Boolean(cfgRow.paymentPriceIntegrityEnvironment);
+}
+
 export function maskSecret(value: string | undefined): string | null {
   if (!value) return null;
   if (value.length <= 4) return '••••';
@@ -121,6 +152,17 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
     ssrfCallbackServiceConfigured: Boolean(config().SSRF_CALLBACK_BASE_URL),
     apiAuthz: apiMasked,
     dbMetadata: dbMasked,
+    paymentPriceIntegrity: {
+      requested: cfgRow.paymentPriceIntegrityRequested,
+      status: paymentPriceIntegrityEffectiveStatus(cfgRow),
+      environment: cfgRow.paymentPriceIntegrityEnvironment,
+      requestedAt: cfgRow.paymentPriceIntegrityRequestedAt,
+      reviewNotes: cfgRow.paymentPriceIntegrityReviewNotes,
+      approvedById: cfgRow.paymentPriceIntegrityApprovedById,
+      approvedAt: cfgRow.paymentPriceIntegrityApprovedAt,
+      rejectedAt: cfgRow.paymentPriceIntegrityRejectedAt,
+      expiresAt: cfgRow.paymentPriceIntegrityExpiresAt,
+    },
     updatedAt: cfgRow.updatedAt,
   };
 }

@@ -16,7 +16,7 @@ import { runProductionPaymentSecurityAssessment, type PaymentSecurityAssessmentR
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
-import { decryptApiAuthzConfig, decryptDbMetadataConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
+import { decryptApiAuthzConfig, decryptDbMetadataConfig, isPaymentPriceIntegrityActive, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 
 type ModuleExecutionStatus = {
   module: string;
@@ -307,43 +307,56 @@ export function startDeepScanWorker(): () => Promise<void> {
           });
         }
 
-        // 1c. Production-Safe Authenticated Payment & E-commerce Security Assessment
+        // 1c. Payment & Price Integrity Assessment (production-safe payment/checkout
+        // security engine). This has its own authorization record separate from the
+        // website's approval — it must never run unless that record is specifically
+        // APPROVED, unexpired, and has an admin-verified target environment.
         await flushProgress('api_assessment', 'COMPLETED');
         await flushProgress('payment_assessment', 'RUNNING');
-        try {
-          const paymentPolicy = {
-            allowedHostPatterns: approvedScope,
-            allowPrivateNetworks: isLabHostAllowed(new URL(request.websiteUrl).hostname),
-          };
-          const paymentRes = await runProductionPaymentSecurityAssessment({
-            scanId: job.id,
-            targetUrl: request.websiteUrl,
-            policy: paymentPolicy,
-            passiveModules,
-            discoveredEndpoints: [...discoveredApiSet],
-            browserProviders: browserAssessment?.paymentProvidersDetected,
-            authConfig: decryptedApiConfig,
-          });
-          rawFindings.push(...paymentRes.findings);
-          requestsSent += paymentRes.requestsSent;
-          summaries.push(paymentRes.summary);
-          scopeNotes.push(paymentRes.limitationsNote);
-          const { findings: _payFindings, ...paymentMeta } = paymentRes;
-          paymentAssessment = paymentMeta;
+        if (securityConfig && isPaymentPriceIntegrityActive(securityConfig)) {
+          try {
+            const paymentPolicy = {
+              allowedHostPatterns: approvedScope,
+              allowPrivateNetworks: isLabHostAllowed(new URL(request.websiteUrl).hostname),
+            };
+            const paymentRes = await runProductionPaymentSecurityAssessment({
+              scanId: job.id,
+              targetUrl: request.websiteUrl,
+              policy: paymentPolicy,
+              passiveModules,
+              discoveredEndpoints: [...discoveredApiSet],
+              browserProviders: browserAssessment?.paymentProvidersDetected,
+              authConfig: decryptedApiConfig,
+            });
+            rawFindings.push(...paymentRes.findings);
+            requestsSent += paymentRes.requestsSent;
+            summaries.push(paymentRes.summary);
+            scopeNotes.push(paymentRes.limitationsNote);
+            const { findings: _payFindings, ...paymentMeta } = paymentRes;
+            paymentAssessment = paymentMeta;
+            moduleStatuses.push({
+              module: 'PAYMENT_SECURITY_PRODUCTION',
+              label: 'Payment & Price Integrity Assessment',
+              status: paymentRes.circuitBreakerTripped ? 'ERROR' : 'COMPLETED',
+              summary: `[${securityConfig.paymentPriceIntegrityEnvironment}] ${paymentRes.summary}`,
+              findingCount: paymentRes.findings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Payment & Price Integrity assessment failed';
+            moduleStatuses.push({
+              module: 'PAYMENT_SECURITY_PRODUCTION',
+              label: 'Payment & Price Integrity Assessment',
+              status: 'ERROR',
+              summary: msg,
+              findingCount: 0,
+            });
+          }
+        } else {
           moduleStatuses.push({
             module: 'PAYMENT_SECURITY_PRODUCTION',
-            label: 'Production Payment & Checkout Security',
-            status: paymentRes.circuitBreakerTripped ? 'ERROR' : 'COMPLETED',
-            summary: paymentRes.summary,
-            findingCount: paymentRes.findings.length,
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message.slice(0, 240) : 'Production payment assessment failed';
-          moduleStatuses.push({
-            module: 'PAYMENT_SECURITY_PRODUCTION',
-            label: 'Production Payment & Checkout Security',
-            status: 'ERROR',
-            summary: msg,
+            label: 'Payment & Price Integrity Assessment',
+            status: 'NOT_TESTED',
+            summary: 'Not enabled: requires a separate admin-approved Payment & Price Integrity Assessment request with a verified target environment and an unexpired authorization.',
             findingCount: 0,
           });
         }
