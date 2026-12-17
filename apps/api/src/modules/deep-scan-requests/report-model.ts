@@ -141,6 +141,14 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       'Require authentication and authorization on every non-public endpoint; default-deny and allow-list public routes explicitly.',
   },
+  API_TOKEN_BROAD_SENSITIVE_READ: {
+    cwe: 'CWE-269: Improper Privilege Management',
+    owasp: 'OWASP API3:2023 Broken Object Property Level Authorization',
+    attackerNarrative:
+      'If this token is stolen (via XSS, a leaked log, or a phished session) the attacker immediately inherits read access to every sensitive endpoint listed — orders, invoices, accounts, payment data. The breadth of what one token unlocks is the blast radius of a single token compromise.',
+    developerRemediation:
+      'Scope tokens to least privilege, shorten token lifetime, bind tokens to narrow audiences/scopes, and alert on anomalous breadth of access per token.',
+  },
   API_PERMISSIVE_CORS_CREDENTIALS: {
     cwe: 'CWE-942: Permissive Cross-domain Policy with Untrusted Domains',
     owasp: 'OWASP API8:2023 Security Misconfiguration',
@@ -194,6 +202,15 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
       'The server fetched an attacker-controlled URL (confirmed via out-of-band callback). An attacker can reach internal services and cloud metadata endpoints to steal credentials and pivot inside the network.',
     developerRemediation:
       'Validate and allow-list outbound destinations, block private/link-local/metadata ranges, and re-validate on every redirect hop.',
+  },
+  DOM_XSS_SINK_CONFIRMED: {
+    cwe: 'CWE-79: Cross-site Scripting (DOM-based)',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:L/A:N',
+    attackerNarrative:
+      'Data from the page URL flows unescaped into a dangerous DOM sink (innerHTML/document.write/eval). An attacker sends a victim a crafted link whose fragment/query carries a script payload; when the victim opens it, the script runs in their session — stealing tokens or acting as them.',
+    developerRemediation:
+      'Never pass URL-derived data to innerHTML/outerHTML/document.write/insertAdjacentHTML/eval. Use textContent/setAttribute, context-encode output, and deploy a strict CSP without unsafe-inline/unsafe-eval.',
   },
   BROWSER_SENSITIVE_STORAGE_KEYS: {
     cwe: 'CWE-922: Insecure Storage of Sensitive Information',

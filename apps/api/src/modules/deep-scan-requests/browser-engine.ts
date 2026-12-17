@@ -202,6 +202,65 @@ export async function runAutomatedBrowserAssessment(input: {
     context.setDefaultTimeout(6_000);
     context.setDefaultNavigationTimeout(10_000);
 
+    // DOM-based XSS taint instrumentation: install sink hooks before any page
+    // script runs. When a benign canary (placed in the URL hash during the probe
+    // pass) flows into a dangerous HTML/script sink, we record a CONFIRMED
+    // DOM-XSS data flow — observed, not inferred from source grep.
+    const xssMarker = `ppxss${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    await context.addInitScript((marker: string) => {
+      const w = globalThis as unknown as {
+        __PP_XSS_MARKER__?: string;
+        __PP_XSS_HITS__?: Array<{ sink: string; fromLocation: boolean }>;
+        eval: (code: string) => unknown;
+        document: Record<string, unknown> & { write?: (s: string) => void; writeln?: (s: string) => void };
+        location: { hash: string; search: string };
+        Element?: { prototype: object };
+      };
+      w.__PP_XSS_MARKER__ = marker;
+      w.__PP_XSS_HITS__ = [];
+      const record = (sink: string, value: unknown) => {
+        try {
+          if (typeof value === 'string' && value.indexOf(marker) !== -1) {
+            const loc = String(w.location.hash) + String(w.location.search);
+            w.__PP_XSS_HITS__!.push({ sink, fromLocation: loc.indexOf(marker) !== -1 });
+          }
+        } catch { /* ignore */ }
+      };
+      try {
+        const doc = w.document;
+        const origWrite = typeof doc.write === 'function' ? doc.write.bind(doc) : null;
+        if (origWrite) doc.write = (s: string) => { record('document.write', s); return origWrite(s); };
+        const origWriteln = typeof doc.writeln === 'function' ? doc.writeln.bind(doc) : null;
+        if (origWriteln) doc.writeln = (s: string) => { record('document.writeln', s); return origWriteln(s); };
+      } catch { /* ignore */ }
+      try {
+        const proto = (w.Element as { prototype: object }).prototype;
+        for (const prop of ['innerHTML', 'outerHTML']) {
+          const desc = Object.getOwnPropertyDescriptor(proto, prop);
+          if (desc && typeof desc.set === 'function') {
+            const origSet = desc.set;
+            Object.defineProperty(proto, prop, {
+              configurable: true,
+              get: desc.get,
+              set(value: unknown) { record(prop, value); return origSet.call(this, value); },
+            });
+          }
+        }
+        const insertDesc = Object.getOwnPropertyDescriptor(proto, 'insertAdjacentHTML');
+        if (insertDesc && typeof insertDesc.value === 'function') {
+          const orig = insertDesc.value as (pos: string, html: string) => void;
+          Object.defineProperty(proto, 'insertAdjacentHTML', {
+            configurable: true,
+            value(this: object, pos: string, html: string) { record('insertAdjacentHTML', html); return orig.call(this, pos, html); },
+          });
+        }
+      } catch { /* ignore */ }
+      try {
+        const origEval = w.eval.bind(w);
+        w.eval = (code: string) => { record('eval', code); return origEval(code); };
+      } catch { /* ignore */ }
+    }, xssMarker);
+
     // Inject cookie or same-origin auth headers when provided
     const sameOriginHeaders = input.authConfig ? buildAuthHeadersForIdentity(input.authConfig, 'A') : {};
     if (input.authConfig && sameOriginHeaders.cookie) {
@@ -536,6 +595,34 @@ export async function runAutomatedBrowserAssessment(input: {
       }
     }
 
+    // DOM-based XSS probe pass: re-visit a bounded set of same-origin pages with
+    // a benign canary in the URL hash (never sent to the server) and read the
+    // instrumented sink hits. A hit whose value came from location is a CONFIRMED
+    // DOM-XSS data flow from the URL into a dangerous sink.
+    const domXssSinks = new Set<string>();
+    for (const visitedPage of pagesVisited.slice(0, 5)) {
+      if (Date.now() >= deadline || breaker.isTripped()) break;
+      let probeUrl: string;
+      try {
+        probeUrl = new URL(visitedPage.url, base).toString().split('#')[0] + '#' + xssMarker;
+      } catch {
+        continue;
+      }
+      try {
+        // Hop through about:blank so navigating to the same path with only a new
+        // hash still triggers a full document load (and re-runs page scripts).
+        await page.goto('about:blank').catch(() => undefined);
+        await page.goto(probeUrl, { waitUntil: 'domcontentloaded' });
+        await page.waitForTimeout(200);
+        const hits = await page
+          .evaluate(() => (globalThis as unknown as { __PP_XSS_HITS__?: Array<{ sink: string; fromLocation: boolean }> }).__PP_XSS_HITS__ ?? [])
+          .catch(() => [] as Array<{ sink: string; fromLocation: boolean }>);
+        for (const hit of hits) {
+          if (hit.fromLocation) domXssSinks.add(`${visitedPage.url} -> ${hit.sink}`);
+        }
+      } catch { /* probe is best-effort */ }
+    }
+
     const rawCookies = await context.cookies().catch(() => []);
     const cookiesObserved = rawCookies.map((c) => ({
       name: c.name,
@@ -543,6 +630,25 @@ export async function runAutomatedBrowserAssessment(input: {
       httpOnly: Boolean(c.httpOnly),
       sameSite: String(c.sameSite ?? 'Lax'),
     }));
+
+    if (domXssSinks.size > 0) {
+      findings.push({
+        id: randomUUID(),
+        code: 'DOM_XSS_SINK_CONFIRMED',
+        title: 'DOM-based XSS: URL-controlled data flows into a dangerous sink',
+        severity: 'HIGH',
+        confidence: 'HIGH',
+        classification: 'CONFIRMED',
+        verificationStatus: 'CONFIRMED',
+        endpoint: [...domXssSinks][0]!.split(' -> ')[0],
+        method: 'GET',
+        description: `A benign canary placed in the page URL fragment reached ${domXssSinks.size} dangerous DOM sink(s) (${[...domXssSinks].slice(0, 5).join('; ')}). This confirms attacker-controllable URL data flows into an HTML/script sink, i.e. an exploitable DOM-based XSS path.`,
+        technicalImpact: 'An attacker can craft a URL that executes arbitrary script in a victim’s browser, stealing sessions/tokens or acting as the victim.',
+        reproduction: 'Load the affected page with a script payload in the URL fragment/query and observe it reaching the sink and executing.',
+        recommendation: 'Never pass URL-derived data to innerHTML/outerHTML/document.write/insertAdjacentHTML/eval. Use safe DOM APIs (textContent, setAttribute), context-encode, and apply a strict CSP.',
+        evidence: { sinks: [...domXssSinks].slice(0, 10) },
+      });
+    }
 
     if (sensitiveStorageKeys.size > 0) {
       findings.push({

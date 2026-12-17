@@ -9,7 +9,7 @@ import type { ScanModule } from '../../lib/scan-modules';
 import { runPublicScan } from '../public-scan/engine';
 import { deduplicateFindings, runAdvancedApiAndGraphqlAssessment, type AdvancedApiGraphqlResult } from './api-graphql-engine';
 import { isLikelyApiEndpoint, selectApiAuthzPaths } from './api-endpoint-selector';
-import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
+import { enumerateTokenCapabilities, runReadOnlyApiAuthorizationChecks, type TokenCapabilityEntry } from './api-authz-live';
 import { runAutomatedBrowserAssessment, type BrowserAssessmentResult } from './browser-engine';
 import { runDatabaseMetadataReview } from './database-metadata';
 import { runProductionPaymentSecurityAssessment, type PaymentSecurityAssessmentResult } from './payment-security-engine';
@@ -144,6 +144,7 @@ export function startDeepScanWorker(): () => Promise<void> {
         let apiGraphqlAssessment: Omit<AdvancedApiGraphqlResult, 'findings'> | undefined;
         let paymentAssessment: Omit<PaymentSecurityAssessmentResult, 'findings'> | undefined;
         let apiCheckTested: Array<{ check: string; path: string; status: number }> = [];
+        let tokenCapabilities: TokenCapabilityEntry[] = [];
         let apiCheckHasHtmlFallback = false;
         let apiClaimsMeta: { accountAExpired?: boolean; accountBExpired?: boolean; distinctIdentities?: boolean } = {};
         let testedParameters = 0;
@@ -498,7 +499,27 @@ export function startDeepScanWorker(): () => Promise<void> {
                   accountBExpired: apiRes.claimsB?.expired,
                   distinctIdentities: apiRes.distinctIdentities,
                 };
-                moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length });
+
+                // Token/API capability enumeration: "what can a hacker do with this token".
+                // Read-only sweep of discovered endpoints with and without the token.
+                let capabilityFindingCount = 0;
+                if (discovered.length > 0) {
+                  try {
+                    const capRes = await enumerateTokenCapabilities({
+                      baseUrl: request.websiteUrl,
+                      approvedScope,
+                      discoveredEndpoints: discovered,
+                      authConfig: apiCfg,
+                    });
+                    rawFindings.push(...capRes.findings);
+                    summaries.push(capRes.summary);
+                    scopeNotes.push(capRes.scopeNote);
+                    requestsSent += capRes.requestsSent;
+                    capabilityFindingCount = capRes.findings.length;
+                    tokenCapabilities = capRes.capabilities;
+                  } catch { /* capability sweep is best-effort; authz result already recorded */ }
+                }
+                moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length + capabilityFindingCount });
               }
             } catch (err) {
               const msg = err instanceof Error ? err.message.slice(0, 240) : 'API authorization check failed';
@@ -700,6 +721,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           discoveredApiEndpoints: [...discoveredApiSet].slice(0, 30),
           liveProgress,
           credentialVerification,
+          ...(tokenCapabilities.length > 0 ? { tokenCapabilities: tokenCapabilities.slice(0, 25) } : {}),
           ...(browserAssessment ? {
             browserAssessment: {
               status: browserAssessment.status,

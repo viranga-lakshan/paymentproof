@@ -209,4 +209,69 @@ describe('automated Playwright browser assessment engine', () => {
       await site.close();
     }
   }, 25_000);
+
+  it('confirms a DOM-based XSS data flow when URL-fragment data reaches innerHTML', async () => {
+    const site = await startLabSite((_req, res) => {
+      // Deliberately vulnerable: reflects location.hash into innerHTML on load.
+      res.writeHead(200, { 'content-type': 'text/html' }).end(`
+        <html>
+          <head><title>DOM XSS Lab</title></head>
+          <body>
+            <div id="out"></div>
+            <script>
+              var frag = decodeURIComponent(location.hash.slice(1));
+              document.getElementById('out').innerHTML = 'Hello ' + frag;
+            </script>
+          </body>
+        </html>
+      `);
+    });
+
+    try {
+      const res = await runAutomatedBrowserAssessment({
+        targetUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        allowPrivateNetworks: true,
+        maxPages: 1,
+        timeoutMs: 15_000,
+      });
+
+      const domXss = res.findings.find((f) => f.code === 'DOM_XSS_SINK_CONFIRMED');
+      expect(domXss).toBeDefined();
+      expect(domXss!.classification).toBe('CONFIRMED');
+      expect(String((domXss!.evidence as { sinks?: string[] }).sinks?.join(' '))).toContain('innerHTML');
+    } finally {
+      await site.close();
+    }
+  }, 25_000);
+
+  it('does not report DOM XSS on a page that safely uses textContent', async () => {
+    const site = await startLabSite((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' }).end(`
+        <html>
+          <head><title>Safe Lab</title></head>
+          <body>
+            <div id="out"></div>
+            <script>
+              var frag = decodeURIComponent(location.hash.slice(1));
+              document.getElementById('out').textContent = 'Hello ' + frag;
+            </script>
+          </body>
+        </html>
+      `);
+    });
+
+    try {
+      const res = await runAutomatedBrowserAssessment({
+        targetUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        allowPrivateNetworks: true,
+        maxPages: 1,
+        timeoutMs: 15_000,
+      });
+      expect(res.findings.some((f) => f.code === 'DOM_XSS_SINK_CONFIRMED')).toBe(false);
+    } finally {
+      await site.close();
+    }
+  }, 25_000);
 });
