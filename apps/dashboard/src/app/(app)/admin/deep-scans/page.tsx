@@ -143,7 +143,10 @@ type ReviewItem = {
       liveProgress?: Array<{ stage: string; label: string; status: string }>;
       credentialVerification?: CredentialVerificationSummary;
       moduleStatuses?: Array<{ module: string; label: string; status: string; summary: string; findingCount: number }>;
-      findings?: Array<{ code: string; title: string; severity: string; classification?: string }>;
+      findings?: Array<{ code: string; title: string; severity: string; classification?: string; confidence?: string; description?: string; recommendation?: string; attackerNarrative?: string }>;
+      riskRating?: string;
+      postureScore?: number;
+      executiveNarrative?: string;
     } | null;
   } | null;
 };
@@ -426,7 +429,34 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
                   ))}
                 </div>
               )}
+              {latestRun.results?.riskRating && (
+                <div className="rounded-md border border-border bg-surface p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">Overall risk</span>
+                    <Badge tone={latestRun.results.riskRating === 'CRITICAL' || latestRun.results.riskRating === 'HIGH' ? 'danger' : latestRun.results.riskRating === 'MEDIUM' ? 'warn' : 'ok'}>{latestRun.results.riskRating}</Badge>
+                    {typeof latestRun.results.postureScore === 'number' && <span className="text-[11px] text-muted">Security posture {latestRun.results.postureScore}/100</span>}
+                  </div>
+                  {latestRun.results.executiveNarrative && <p className="mt-2 text-fg">{latestRun.results.executiveNarrative}</p>}
+                </div>
+              )}
               {latestRun.results?.summary && <p className="text-fg">{latestRun.results.summary}</p>}
+              {latestRun.results?.findings && latestRun.results.findings.length > 0 && (
+                <div className="space-y-2">
+                  <strong>Findings ({latestRun.results.findings.length})</strong>
+                  {latestRun.results.findings.map((f, i) => (
+                    <details key={f.code + i} className="rounded-md border border-border bg-surface p-2">
+                      <summary className="flex cursor-pointer flex-wrap items-center gap-2">
+                        <Badge tone={f.severity === 'CRITICAL' || f.severity === 'HIGH' ? 'danger' : f.severity === 'MEDIUM' ? 'warn' : 'neutral'}>{f.severity}</Badge>
+                        {f.classification && <Badge tone={f.classification === 'CONFIRMED' ? 'danger' : f.classification === 'POTENTIAL' ? 'warn' : 'neutral'}>{f.classification}</Badge>}
+                        <span className="font-medium text-fg">{f.title}</span>
+                      </summary>
+                      {f.description && <p className="mt-2 text-muted">{f.description}</p>}
+                      {f.attackerNarrative && <p className="mt-1 text-fg"><strong>What an attacker can do:</strong> {f.attackerNarrative}</p>}
+                      {f.recommendation && <p className="mt-1 text-fg"><strong>Fix:</strong> {f.recommendation}</p>}
+                    </details>
+                  ))}
+                </div>
+              )}
               {latestRun.results?.moduleStatuses && latestRun.results.moduleStatuses.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {latestRun.results.moduleStatuses.map((mod) => (
