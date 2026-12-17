@@ -16,6 +16,7 @@ import { publicScanLimiter } from '../../middleware/rate-limit';
 import { PublicScanError, runPublicScan } from '../public-scan/engine';
 import { renderAssessmentPdf } from './pdf-report';
 import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
+import { refreshSessionLoginCredentials } from './session-login';
 import { runDatabaseMetadataReview } from './database-metadata';
 import {
   decryptApiAuthzConfig,
@@ -1010,6 +1011,14 @@ const adminApiCredsSchema = z.object({
   accountBPassword: z.string().max(500).optional(),
   ownerBearerToken: z.string().min(6).max(4096).optional(),
   otherTenantBearerToken: z.string().min(6).max(4096).optional(),
+  // Generic auto-login: describe the target site's own login API once so a
+  // fresh token is fetched automatically instead of pasted in by hand.
+  loginPath: optionalApiPath,
+  loginEmailField: z.string().trim().max(100).optional(),
+  loginPasswordField: z.string().trim().max(100).optional(),
+  loginExtraFields: z.record(z.string().trim().min(1).max(100), z.string().trim().max(500)).optional(),
+  loginTokenJsonPath: z.string().trim().max(200).optional(),
+  loginTokenHeaderName: z.string().trim().max(100).optional(),
 });
 
 deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -1024,9 +1033,14 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     : null;
   const ownerBearerToken = input.ownerBearerToken || prev?.ownerBearerToken;
   const otherTenantBearerToken = input.otherTenantBearerToken || prev?.otherTenantBearerToken;
+  const loginPath = input.loginPath || prev?.loginPath;
   const hasBasicA = input.authType === 'BASIC' && Boolean((input.accountAEmail || prev?.accountAEmail) && (input.accountAPassword || prev?.accountAPassword));
-  if (!ownerBearerToken && !hasBasicA) {
-    throw unprocessable('CREDENTIALS_REQUIRED', 'At least Account A credentials (token, cookie, API key, or Basic email/password) are required');
+  const hasSessionLoginA = input.authType === 'SESSION_LOGIN' && Boolean(loginPath && (input.accountAEmail || prev?.accountAEmail) && (input.accountAPassword || prev?.accountAPassword));
+  if (!ownerBearerToken && !hasBasicA && !hasSessionLoginA) {
+    throw unprocessable(
+      'CREDENTIALS_REQUIRED',
+      'At least Account A credentials are required: a token/cookie/API key, Basic email+password, or (for SESSION_LOGIN) a login path plus email+password',
+    );
   }
   if (
     ownerBearerToken &&
@@ -1041,6 +1055,12 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     otherTenantBearerToken,
     accountAPassword: input.accountAPassword || prev?.accountAPassword,
     accountBPassword: input.accountBPassword || prev?.accountBPassword,
+    loginPath,
+    loginEmailField: input.loginEmailField || prev?.loginEmailField,
+    loginPasswordField: input.loginPasswordField || prev?.loginPasswordField,
+    loginExtraFields: input.loginExtraFields || prev?.loginExtraFields,
+    loginTokenJsonPath: input.loginTokenJsonPath || prev?.loginTokenJsonPath,
+    loginTokenHeaderName: input.loginTokenHeaderName || prev?.loginTokenHeaderName,
   });
   const updated = await prisma.websiteSecurityConfig.update({
     where: { requestId: found.id },
@@ -1064,8 +1084,25 @@ deepScanRequestsRouter.post('/admin/:id/verify-credentials', requireAuth(), requ
   if (!cfgRow?.apiAuthzConfigured || !cfgRow.apiAuthzConfigEnc) {
     throw unprocessable('CREDENTIALS_NOT_CONFIGURED', 'Save API credentials first before testing.');
   }
-  const apiCfg = decryptApiAuthzConfig(found.id, cfgRow.apiAuthzConfigEnc);
+  let apiCfg = decryptApiAuthzConfig(found.id, cfgRow.apiAuthzConfigEnc);
   const approvedScope = Array.isArray(cfgRow.approvedScope) ? (cfgRow.approvedScope as string[]) : [found.websiteHost];
+
+  // Auto sign-in: for SESSION_LOGIN sites, log in as each configured test
+  // account and use the fresh token instead of a manually pasted one.
+  let autoLogin: { accountA?: { success: boolean; error?: string }; accountB?: { success: boolean; error?: string } } | undefined;
+  const refreshed = await refreshSessionLoginCredentials({ baseUrl: found.websiteUrl, approvedScope, authConfig: apiCfg });
+  if (refreshed.accountA || refreshed.accountB) {
+    autoLogin = {
+      ...(refreshed.accountA ? { accountA: { success: refreshed.accountA.success, error: refreshed.accountA.error } } : {}),
+      ...(refreshed.accountB ? { accountB: { success: refreshed.accountB.success, error: refreshed.accountB.error } } : {}),
+    };
+  }
+  if (refreshed.changed) {
+    apiCfg = refreshed.config;
+    const reEnc = encryptApiAuthzConfig(found.id, apiCfg);
+    await prisma.websiteSecurityConfig.update({ where: { requestId: found.id }, data: { apiAuthzConfigEnc: reEnc } });
+  }
+
   const unauthenticatedPath = apiCfg.unauthenticatedPath || '/api/me';
   const ownerResourcePath = apiCfg.ownerResourcePath || '/api/me';
   const crossTenantResourcePath = apiCfg.crossTenantResourcePath || ownerResourcePath;
@@ -1154,6 +1191,7 @@ deepScanRequestsRouter.post('/admin/:id/verify-credentials', requireAuth(), requ
                   : `Cross-tenant check returned HTTP ${crossCheck.status} on ${crossCheck.path}.`
                 : 'Cross-tenant check did not run.',
       },
+      ...(autoLogin ? { autoLogin } : {}),
     },
   });
 });

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@paymentproof/database';
 import { sha256Hex } from '@paymentproof/security-utils';
 import { describe, expect, it } from 'vitest';
+import { decryptApiAuthzConfig } from '../src/modules/deep-scan-requests/website-config';
 import { startDeepScanWorker } from '../src/modules/deep-scan-requests/worker';
 import { call, createApprovedScanRequest, enableMfa, signupWithOrg, startLabSite } from './helpers';
 
@@ -211,5 +212,64 @@ describe('admin-controlled website security configuration & orchestration', () =
     const after = await modulesOf();
     expect(after).not.toContain('PAYMENT_INTEGRITY');
     expect(after).toContain('DOM_XSS_BROWSER');
+  }, 45_000);
+
+  it('auto signs in for SESSION_LOGIN sites instead of requiring a manually pasted token', async () => {
+    const admin = await signupWithOrg('Auto Login Org');
+    await enableMfa(admin);
+    await prisma.user.update({ where: { id: admin.userId! }, data: { platformRole: 'SUPER_ADMIN' } });
+
+    const site = await startLabSite((req, res) => {
+      if (req.url === '/api/auth/login' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (c) => (raw += c));
+        req.on('end', () => {
+          const parsed = JSON.parse(raw) as { email?: string; password?: string };
+          if (parsed.password !== 'CorrectHorse!123') return res.writeHead(401).end();
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ token: 'freshly-issued-session-token' }));
+        });
+        return;
+      }
+      if (req.url === '/api/me') {
+        // SESSION_LOGIN identities are replayed as a Cookie header, not Authorization.
+        if (req.headers.cookie !== 'session=freshly-issued-session-token') return res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauth"}');
+        return res.writeHead(200, { 'content-type': 'application/json' }).end('{"id":"user-a"}');
+      }
+      res.writeHead(404).end();
+    });
+
+    try {
+      const reqRecord = await createApprovedScanRequest(admin, {
+        websiteUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        approvedModules: ['PASSIVE_WEBSITE_SCAN', 'API_SECURITY'],
+      });
+
+      // No manual token is supplied: only the site's own login shape and a test account.
+      const saved = await call(admin, 'put', `/api/v1/deep-scan-requests/admin/${reqRecord.id}/api-credentials`, {
+        authType: 'SESSION_LOGIN',
+        unauthenticatedPath: '/api/me',
+        ownerResourcePath: '/api/me',
+        crossTenantResourcePath: '/api/me',
+        accountAEmail: 'owner@example.test',
+        accountAPassword: 'CorrectHorse!123',
+        loginPath: '/api/auth/login',
+      }).expect(200);
+      expect(saved.body.config.apiAuthz.configured).toBe(true);
+      expect(saved.body.config.apiAuthz.ownerTokenMask).toBeNull();
+
+      const verified = await call(admin, 'post', `/api/v1/deep-scan-requests/admin/${reqRecord.id}/verify-credentials`).expect(200);
+      expect(verified.body.verification.autoLogin.accountA.success).toBe(true);
+      expect(verified.body.verification.accountA.status).toBe('VERIFIED');
+      // The plaintext token the login endpoint issued must never reach the API response.
+      expect(JSON.stringify(verified.body)).not.toContain('freshly-issued-session-token');
+
+      // The fresh token was actually persisted (encrypted), not just used transiently.
+      const row = await prisma.websiteSecurityConfig.findUniqueOrThrow({ where: { requestId: reqRecord.id } });
+      const decrypted = decryptApiAuthzConfig(reqRecord.id, row.apiAuthzConfigEnc!);
+      expect(decrypted.ownerBearerToken).toBe('freshly-issued-session-token');
+    } finally {
+      await site.close();
+    }
   }, 45_000);
 });

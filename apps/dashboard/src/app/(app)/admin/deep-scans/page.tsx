@@ -39,6 +39,12 @@ type MaskedConfig = {
     hasAccountBPassword?: boolean;
     ownerTokenMask?: string | null;
     otherTenantTokenMask?: string | null;
+    loginPath?: string | null;
+    loginEmailField?: string | null;
+    loginPasswordField?: string | null;
+    loginExtraFields?: Record<string, string>;
+    loginTokenJsonPath?: string | null;
+    loginTokenHeaderName?: string | null;
   };
   dbMetadata: {
     configured: boolean;
@@ -53,6 +59,7 @@ type CredentialVerificationSummary = {
   accountA: { configured: boolean; email: string | null; hasPassword: boolean; tokenMask: string | null; status: string; detail: string };
   accountB: { configured: boolean; email: string | null; hasPassword: boolean; tokenMask: string | null; status: string; detail: string };
   browserAuth?: { status: string; detail: string };
+  autoLogin?: { accountA?: { success: boolean; error?: string }; accountB?: { success: boolean; error?: string } };
 };
 
 function CredentialVerificationCard({ data, title }: { data: CredentialVerificationSummary; title: string }) {
@@ -98,6 +105,17 @@ function CredentialVerificationCard({ data, title }: { data: CredentialVerificat
           </div>
         </div>
       </div>
+      {data.autoLogin && (
+        <div className="rounded border border-border/70 bg-card/60 p-2.5 text-[11px] text-muted">
+          <span className="font-medium text-fg">Auto sign-in: </span>
+          {data.autoLogin.accountA && (
+            <span>Account A {data.autoLogin.accountA.success ? 'refreshed a fresh token' : `failed (${data.autoLogin.accountA.error ?? 'unknown error'})`}</span>
+          )}
+          {data.autoLogin.accountB && (
+            <span>{data.autoLogin.accountA ? ' · ' : ''}Account B {data.autoLogin.accountB.success ? 'refreshed a fresh token' : `failed (${data.autoLogin.accountB.error ?? 'unknown error'})`}</span>
+          )}
+        </div>
+      )}
       {data.browserAuth && (
         <div className="flex items-start gap-2 rounded border border-border/70 bg-card/60 p-2.5">
           {iconFor(data.browserAuth.status)}
@@ -203,6 +221,14 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [accountBPassword, setAccountBPassword] = React.useState('');
   const [ownerBearerToken, setOwnerBearerToken] = React.useState('');
   const [otherTenantBearerToken, setOtherTenantBearerToken] = React.useState('');
+  const [loginPath, setLoginPath] = React.useState(cfg?.apiAuthz.loginPath ?? '');
+  const [loginEmailField, setLoginEmailField] = React.useState(cfg?.apiAuthz.loginEmailField ?? 'email');
+  const [loginPasswordField, setLoginPasswordField] = React.useState(cfg?.apiAuthz.loginPasswordField ?? 'password');
+  const [loginExtraFieldsText, setLoginExtraFieldsText] = React.useState(
+    Object.entries(cfg?.apiAuthz.loginExtraFields ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'),
+  );
+  const [loginTokenJsonPath, setLoginTokenJsonPath] = React.useState(cfg?.apiAuthz.loginTokenJsonPath ?? '');
+  const [loginTokenHeaderName, setLoginTokenHeaderName] = React.useState(cfg?.apiAuthz.loginTokenHeaderName ?? '');
 
   const [dbConnectionString, setDbConnectionString] = React.useState('');
   const [showSecrets, setShowSecrets] = React.useState(true);
@@ -237,6 +263,12 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
       }
       setAccountAEmail(cfg.apiAuthz.accountAEmail ?? '');
       setAccountBEmail(cfg.apiAuthz.accountBEmail ?? '');
+      setLoginPath(cfg.apiAuthz.loginPath ?? '');
+      setLoginEmailField(cfg.apiAuthz.loginEmailField ?? 'email');
+      setLoginPasswordField(cfg.apiAuthz.loginPasswordField ?? 'password');
+      setLoginExtraFieldsText(Object.entries(cfg.apiAuthz.loginExtraFields ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'));
+      setLoginTokenJsonPath(cfg.apiAuthz.loginTokenJsonPath ?? '');
+      setLoginTokenHeaderName(cfg.apiAuthz.loginTokenHeaderName ?? '');
     }
   }, [cfg, item.websiteHost]);
 
@@ -294,6 +326,15 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           if (k && v) customHeaders[k] = v;
         }
       }
+      const loginExtraFields: Record<string, string> = {};
+      for (const line of loginExtraFieldsText.split(/\r?\n/)) {
+        const idx = line.indexOf(':');
+        if (idx > 0) {
+          const k = line.slice(0, idx).trim();
+          const v = line.slice(idx + 1).trim();
+          if (k && v) loginExtraFields[k] = v;
+        }
+      }
       return api(`/deep-scan-requests/admin/${item.id}/api-credentials`, {
         method: 'PUT',
         org: false,
@@ -310,6 +351,16 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           accountBPassword: accountBPassword || undefined,
           ownerBearerToken: ownerBearerToken.trim() || undefined,
           otherTenantBearerToken: otherTenantBearerToken.trim() || undefined,
+          ...(authType === 'SESSION_LOGIN'
+            ? {
+                loginPath: loginPath.trim() || undefined,
+                loginEmailField: loginEmailField.trim() || undefined,
+                loginPasswordField: loginPasswordField.trim() || undefined,
+                loginExtraFields: Object.keys(loginExtraFields).length ? loginExtraFields : undefined,
+                loginTokenJsonPath: loginTokenJsonPath.trim() || undefined,
+                loginTokenHeaderName: loginTokenHeaderName.trim() || undefined,
+              }
+            : {}),
         },
       });
     },
@@ -559,9 +610,30 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <Field id={`${item.id}-acc-a-pass`} label="Test account A password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountAPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountAPassword} onChange={(e) => setAccountAPassword(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-b-email`} label="Test account B email"><Input value={accountBEmail} onChange={(e) => setAccountBEmail(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-b-pass`} label="Test account B password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountBPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountBPassword} onChange={(e) => setAccountBPassword(e.target.value)} /></Field>
-            <Field id={`${item.id}-tok-a`} label="Account A token / cookie / API key"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.ownerTokenMask ? `Saved (${cfg.apiAuthz.ownerTokenMask}) — enter new value to replace` : 'Paste bearer token, session cookie, or API key'} value={ownerBearerToken} onChange={(e) => setOwnerBearerToken(e.target.value)} /></Field>
-            <Field id={`${item.id}-tok-b`} label="Account B token / cookie (optional)"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.otherTenantTokenMask ? `Saved (${cfg.apiAuthz.otherTenantTokenMask}) — enter new value to replace` : 'Optional second test account for cross-tenant IDOR'} value={otherTenantBearerToken} onChange={(e) => setOtherTenantBearerToken(e.target.value)} /></Field>
+            {authType !== 'SESSION_LOGIN' && (
+              <>
+                <Field id={`${item.id}-tok-a`} label="Account A token / cookie / API key"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.ownerTokenMask ? `Saved (${cfg.apiAuthz.ownerTokenMask}) — enter new value to replace` : 'Paste bearer token, session cookie, or API key'} value={ownerBearerToken} onChange={(e) => setOwnerBearerToken(e.target.value)} /></Field>
+                <Field id={`${item.id}-tok-b`} label="Account B token / cookie (optional)"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.otherTenantTokenMask ? `Saved (${cfg.apiAuthz.otherTenantTokenMask}) — enter new value to replace` : 'Optional second test account for cross-tenant IDOR'} value={otherTenantBearerToken} onChange={(e) => setOtherTenantBearerToken(e.target.value)} /></Field>
+              </>
+            )}
           </div>
+          {authType === 'SESSION_LOGIN' && (
+            <div className="space-y-2 rounded-md border border-border/70 bg-card/40 p-2.5">
+              <p className="text-[11px] text-muted">
+                Describe this site&apos;s own login API once; a fresh token is then fetched automatically for every test or scan instead of being pasted in by hand.{cfg?.apiAuthz.ownerTokenMask ? ` Last token: ${cfg.apiAuthz.ownerTokenMask}.` : ''}
+              </p>
+              <div className="grid gap-2 md:grid-cols-2">
+                <Field id={`${item.id}-login-path`} label="Login endpoint (POST path)"><Input placeholder="/api/auth/login" value={loginPath} onChange={(e) => setLoginPath(e.target.value)} /></Field>
+                <Field id={`${item.id}-login-email-field`} label="Email field name in login request body"><Input placeholder="email" value={loginEmailField} onChange={(e) => setLoginEmailField(e.target.value)} /></Field>
+                <Field id={`${item.id}-login-password-field`} label="Password field name in login request body"><Input placeholder="password" value={loginPasswordField} onChange={(e) => setLoginPasswordField(e.target.value)} /></Field>
+                <Field id={`${item.id}-login-token-path`} label="Token JSON path in login response (optional)"><Input placeholder="e.g. data.accessToken (blank tries common field names)" value={loginTokenJsonPath} onChange={(e) => setLoginTokenJsonPath(e.target.value)} /></Field>
+                <Field id={`${item.id}-login-token-header`} label="Token response header name (optional)"><Input placeholder="e.g. x-auth-token (if the token isn't in the JSON body)" value={loginTokenHeaderName} onChange={(e) => setLoginTokenHeaderName(e.target.value)} /></Field>
+              </div>
+              <Field id={`${item.id}-login-extra-fields`} label="Extra login request fields (optional, one per line: field: value)">
+                <Textarea rows={2} placeholder={'client_id: web\nremember_me: true'} value={loginExtraFieldsText} onChange={(e) => setLoginExtraFieldsText(e.target.value)} />
+              </Field>
+            </div>
+          )}
           <Field id={`${item.id}-custom-headers`} label="Custom API headers (optional, one per line: Header-Name: value)">
             <Textarea rows={2} placeholder={'x-gctx-request-origin-locale: en-US\nx-gctx-request-origin-region-id: 10'} value={customHeadersText} onChange={(e) => setCustomHeadersText(e.target.value)} />
           </Field>
@@ -576,7 +648,18 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
                 </Button>
               </>
             )}
-            <Button size="sm" variant="secondary" loading={saveApiCreds.isPending} disabled={!cfg?.apiAuthz.configured && ownerBearerToken.trim().length < 6 && !(authType === 'BASIC' && accountAEmail.trim() && accountAPassword.trim())} onClick={() => saveApiCreds.mutate()}>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={saveApiCreds.isPending}
+              disabled={
+                !cfg?.apiAuthz.configured &&
+                ownerBearerToken.trim().length < 6 &&
+                !(authType === 'BASIC' && accountAEmail.trim() && accountAPassword.trim()) &&
+                !(authType === 'SESSION_LOGIN' && loginPath.trim() && accountAEmail.trim() && accountAPassword.trim())
+              }
+              onClick={() => saveApiCreds.mutate()}
+            >
               {cfg?.apiAuthz.configured ? 'Update encrypted API credentials' : 'Save encrypted API credentials'}
             </Button>
           </div>

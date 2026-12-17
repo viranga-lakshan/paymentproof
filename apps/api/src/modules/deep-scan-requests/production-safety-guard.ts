@@ -23,6 +23,10 @@ const BLOCKED_PATH_OR_QUERY =
 const REVIEW_PATH_OR_QUERY =
   /\/(cart|basket|bag|order|orders|billing|invoice|invoices|subscription|account|profile|session|token)\b/i;
 
+/** Narrower than BLOCKED_PATH_OR_QUERY: keywords that must never be reachable through the login-POST exemption. */
+const PAYMENT_OR_STATE_KEYWORDS =
+  /\/(checkout|pay|payment|charge|capture|refund|cancel|void|settle|confirm|webhook|ipn|place-order|complete-order|process-payment)\b/i;
+
 const READ_ONLY_INDICATORS =
   /\/(health|status|version|openapi|swagger|api-docs|robots\.txt|sitemap\.xml|products?|catalog|categories|items?|search|graphql|me|profile|account|orders?|payments?|invoices?|cart)\b/i;
 
@@ -57,6 +61,24 @@ export function classifyProductionRequest(
   const isGraphqlPath = /\/graphql\b/i.test(pathname);
 
   if (MUTATING_METHODS.has(upperMethod)) {
+    if (upperMethod === 'POST' && options.purpose === 'test_account_login') {
+      if (PAYMENT_OR_STATE_KEYWORDS.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Configured login path overlaps payment/order/state-changing keywords; refusing to treat it as a login endpoint.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'SAFE_READ',
+        allowed: true,
+        reason: 'Authorized test-account login (admin-configured path, operator-supplied test credentials) to obtain a fresh session token for read-only checks.',
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
     if (upperMethod === 'POST' && options.allowReadOnlyGraphqlPost && isGraphqlPath) {
       return {
         classification: 'SAFE_READ',

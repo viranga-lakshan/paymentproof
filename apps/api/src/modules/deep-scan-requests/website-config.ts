@@ -16,6 +16,16 @@ export type ApiAuthzStoredConfig = {
   accountBPassword?: string;
   ownerBearerToken?: string;
   otherTenantBearerToken?: string;
+  // Generic auto-login: the operator describes the target site's own login API
+  // shape once, and a fresh session token is then fetched automatically for
+  // every verification/scan instead of being pasted in by hand. Works for any
+  // website because nothing here assumes a particular login API's field names.
+  loginPath?: string;
+  loginEmailField?: string;
+  loginPasswordField?: string;
+  loginExtraFields?: Record<string, string>;
+  loginTokenJsonPath?: string;
+  loginTokenHeaderName?: string;
 };
 
 export type DbMetadataStoredConfig = {
@@ -88,6 +98,12 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
         hasAccountBPassword: Boolean(dec.accountBPassword),
         ownerTokenMask: maskSecret(dec.ownerBearerToken),
         otherTenantTokenMask: maskSecret(dec.otherTenantBearerToken),
+        loginPath: dec.loginPath ?? null,
+        loginEmailField: dec.loginEmailField ?? null,
+        loginPasswordField: dec.loginPasswordField ?? null,
+        loginExtraFields: dec.loginExtraFields ?? {},
+        loginTokenJsonPath: dec.loginTokenJsonPath ?? null,
+        loginTokenHeaderName: dec.loginTokenHeaderName ?? null,
       };
     } catch {
       apiMasked = { configured: false, error: 'Stored credential envelope could not be read' };

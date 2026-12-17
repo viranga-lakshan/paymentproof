@@ -19,7 +19,8 @@ import { generateExecutiveNarrative } from './report-narrative';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
-import { decryptApiAuthzConfig, decryptDbMetadataConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
+import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
+import { refreshSessionLoginCredentials } from './session-login';
 
 type ModuleExecutionStatus = {
   module: string;
@@ -133,6 +134,29 @@ export function startDeepScanWorker(): () => Promise<void> {
             decryptedApiConfig = decryptApiAuthzConfig(job.requestId, securityConfig.apiAuthzConfigEnc);
           } catch {
             decryptedApiConfig = null;
+          }
+        }
+        // Auto sign-in for SESSION_LOGIN sites: fetch a fresh token for each
+        // configured test account before using it anywhere in this scan, so a
+        // token manually pasted earlier never goes stale. Any site works here —
+        // the login shape is read from the admin-configured credentials, not
+        // assumed by this code.
+        if (decryptedApiConfig) {
+          try {
+            const refreshed = await refreshSessionLoginCredentials({
+              baseUrl: request.websiteUrl,
+              approvedScope,
+              authConfig: decryptedApiConfig,
+            });
+            if (refreshed.changed) {
+              decryptedApiConfig = refreshed.config;
+              await prisma.websiteSecurityConfig.update({
+                where: { requestId: job.requestId },
+                data: { apiAuthzConfigEnc: encryptApiAuthzConfig(job.requestId, refreshed.config) },
+              });
+            }
+          } catch {
+            /* auto-login is best-effort; the scan proceeds with whatever token was already saved */
           }
         }
         const moduleStatuses: ModuleExecutionStatus[] = [];
@@ -449,7 +473,9 @@ export function startDeepScanWorker(): () => Promise<void> {
             });
           } else {
             try {
-              const apiCfg = decryptApiAuthzConfig(job.requestId, securityConfig.apiAuthzConfigEnc);
+              // Use the already-refreshed config (fresh SESSION_LOGIN token if
+              // any), not a stale re-read of the pre-refresh encrypted blob.
+              const apiCfg = decryptedApiConfig ?? decryptApiAuthzConfig(job.requestId, securityConfig.apiAuthzConfigEnc);
               const browserLivePaths = (browserAssessment?.sanitizedHar ?? [])
                 .filter((h) => !h.blockedByGuard && h.status && h.status >= 200 && h.status < 404 && h.url.startsWith('/'))
                 .map((h) => h.url.split('?')[0]!)
