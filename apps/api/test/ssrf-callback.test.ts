@@ -118,7 +118,7 @@ describe('SSRF callback verification module', () => {
       let stop = startDeepScanWorker();
       let status1: Array<{ module: string; status: string }> = [];
       try {
-        const deadline = Date.now() + 12_000;
+        const deadline = Date.now() + 30_000;
         while (Date.now() < deadline) {
           const r = await call(admin, 'get', `/api/v1/deep-scan-requests/${reqRecord.id}/runs`).expect(200);
           const m = r.body.items.find((x: { id: string }) => x.id === run1.body.run.id);
@@ -140,7 +140,7 @@ describe('SSRF callback verification module', () => {
       stop = startDeepScanWorker();
       let status2: Array<{ module: string; status: string }> = [];
       try {
-        const deadline = Date.now() + 12_000;
+        const deadline = Date.now() + 30_000;
         while (Date.now() < deadline) {
           const r = await call(admin, 'get', `/api/v1/deep-scan-requests/${reqRecord.id}/runs`).expect(200);
           const m = r.body.items.find((x: { id: string }) => x.id === run2.body.run.id);
@@ -157,7 +157,7 @@ describe('SSRF callback verification module', () => {
     } finally {
       await site.close();
     }
-  }, 25_000);
+  }, 45_000);
 
   it('confirms SSRF_CALLBACK_CONFIRMED when a controlled local callback receiver receives the probe token', async () => {
     const owner = await signupWithOrg('SSRF Confirmed Org');

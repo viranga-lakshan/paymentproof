@@ -176,7 +176,7 @@ const SECRET_PATTERNS: Array<{ code: string; label: string; severity: Severity; 
   { code: 'EXPOSED_STRIPE_SECRET_KEY', label: 'Stripe live/test secret key in public asset', severity: 'CRITICAL', re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/ },
   { code: 'EXPOSED_AWS_ACCESS_KEY', label: 'AWS Access Key ID in public asset', severity: 'CRITICAL', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
   { code: 'EXPOSED_PRIVATE_KEY_BLOCK', label: 'PEM private key block in public asset', severity: 'CRITICAL', re: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
-  { code: 'EXPOSED_GOOGLE_API_KEY', label: 'Google API key in public asset', severity: 'MEDIUM', re: /\bAIza[0-9A-Za-z\-_]{35}\b/ },
+  { code: 'EXPOSED_GOOGLE_API_KEY', label: 'Public Google API key identifier in frontend asset (verify restrictions)', severity: 'INFORMATIONAL', re: /\bAIza[0-9A-Za-z\-_]{35}\b/ },
   { code: 'EXPOSED_SLACK_WEBHOOK_OR_TOKEN', label: 'Slack token or webhook in public asset', severity: 'HIGH', re: /\bxox[baprs]-[0-9A-Za-z-]{10,48}\b/ },
   { code: 'EXPOSED_RAZORPAY_SECRET', label: 'Hardcoded payment/webhook secret assignment in public JS', severity: 'CRITICAL', re: /\b(?:webhook[_-]?secret|client[_-]?secret|merchant[_-]?secret|api[_-]?secret|private[_-]?key)\s*[:=]\s*["'][A-Za-z0-9_\-+/=]{12,}["']/i },
 ];
@@ -719,6 +719,29 @@ function analyzeSourceContent(
     if (match) {
       const raw = match[0];
       const preview = raw.length > 10 ? `${raw.slice(0, 6)}…[REDACTED len=${raw.length}]` : '[REDACTED]';
+      if (pat.code === 'EXPOSED_GOOGLE_API_KEY') {
+        const idx = match.index ?? 0;
+        const ctx = content.slice(Math.max(0, idx - 160), Math.min(content.length, idx + raw.length + 160));
+        const publicContextMatch = ctx.match(/\b(firebase|maps\.googleapis\.com|google\.maps|recaptcha|gtag|analytics|places|youtube)\b/i);
+        const contextLabel = publicContextMatch ? `public ${publicContextMatch[1]} client config` : 'unknown frontend context';
+        pushOnce({
+          code: pat.code,
+          title: pat.label,
+          severity: publicContextMatch ? 'INFORMATIONAL' : 'LOW',
+          description: `A 39-character Google API key format string (${preview}) was observed in ${kind} at ${artifactUrl} (${contextLabel}). Frontend exposure alone does not prove a vulnerability: Google API keys are designed for client embeds when restricted by HTTP referrer and API allowlists. Application and API restrictions are UNKNOWN without project-owner Google Cloud Console review.`,
+          recommendation: 'Verify in Google Cloud Console that this key enforces strict HTTP referrer (application) restrictions and is limited only to the required public APIs (API restrictions) to prevent quota/billing abuse.',
+          evidence: {
+            resourceUrl: artifactUrl,
+            resourceKind: kind,
+            redactedPreview: redactString(preview),
+            formatValid: /^AIza[0-9A-Za-z\-_]{35}$/.test(raw),
+            usageContext: contextLabel,
+            applicationRestrictions: 'UNKNOWN (requires Google Cloud Console owner access)',
+            apiRestrictions: 'UNKNOWN (requires Google Cloud Console owner access)',
+          },
+        });
+        continue;
+      }
       pushOnce({
         code: pat.code,
         title: pat.label,
@@ -844,11 +867,11 @@ function analyzeSourceContent(
     if (matchedRedirects.length > 0) {
       pushOnce({
         code: 'UNVALIDATED_REDIRECT_INDICATOR',
-        title: 'Potential open-redirect parameter or client-side redirect sink',
-        severity: 'MEDIUM',
-        description: `Observed ${matchedRedirects.join(', ')} at ${artifactUrl}. Unvalidated redirects on login or checkout flows are frequently chained in payment-phishing attacks.`,
-        recommendation: 'Restrict post-login and post-checkout redirect targets to relative paths or an explicit server-side origin allow-list.',
-        evidence: { resourceUrl: artifactUrl, indicators: matchedRedirects },
+        title: 'Static open-redirect parameter or client-side redirect indicator',
+        severity: 'LOW',
+        description: `Observed static redirect indicator (${matchedRedirects.join(', ')}) at ${artifactUrl}. Actual unsafe redirect behavior was not verified.`,
+        recommendation: 'Verify post-login and post-checkout redirect targets are restricted to relative paths or an explicit server-side origin allow-list.',
+        evidence: { resourceUrl: artifactUrl, indicators: matchedRedirects, verified: false },
       });
     }
   }
@@ -951,9 +974,9 @@ export async function crawlAndInspectWebsite(seedInput: string, opts: WebsiteCra
   const seedHost = normalizeHost(seedUrl.hostname);
   const originUrl = new URL(seedUrl.origin);
 
-  const maxPages = Math.max(1, Math.min(40, opts.maxPages ?? 15));
-  const maxDepth = Math.max(0, Math.min(4, opts.maxDepth ?? 2));
-  const maxResources = Math.max(1, Math.min(40, opts.maxResources ?? 20));
+  const maxPages = Math.max(1, Math.min(150, opts.maxPages ?? 40));
+  const maxDepth = Math.max(0, Math.min(5, opts.maxDepth ?? 3));
+  const maxResources = Math.max(1, Math.min(60, opts.maxResources ?? 30));
   const pacer = new RatePacer(opts.rateLimitPerMinute ?? 120);
 
   let skippedDuplicatesOrLoops = 0;

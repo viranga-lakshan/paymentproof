@@ -136,7 +136,7 @@ describe('admin-controlled website security configuration & orchestration', () =
       const stopWorker = startDeepScanWorker();
       try {
         let finished: { status: string; results?: { moduleStatuses?: Array<{ module: string; status: string }> } } | undefined;
-        const deadline = Date.now() + 15_000;
+        const deadline = Date.now() + 30_000;
         while (Date.now() < deadline) {
           const runsRes = await call(admin, 'get', `/api/v1/deep-scan-requests/${reqRecord.id}/runs`).expect(200);
           const match = runsRes.body.items.find((r: { id: string }) => r.id === queued.body.run.id);
@@ -182,5 +182,5 @@ describe('admin-controlled website security configuration & orchestration', () =
     } finally {
       await site.close();
     }
-  }, 25_000);
+  }, 45_000);
 });

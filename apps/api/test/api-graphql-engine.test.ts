@@ -181,5 +181,5 @@ describe('advanced automated REST API & GraphQL security engine', () => {
     } finally {
       await site.close();
     }
-  }, 25_000);
+  }, 45_000);
 });

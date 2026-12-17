@@ -248,26 +248,66 @@ export function headersModule(headers: Record<string, string | string[]>): ScanM
  * cookie name (an identifier, not a secret) and its Secure/HttpOnly/SameSite
  * attribute flags are inspected.
  */
+const SESSION_COOKIE_NAME_RE = /(?:^|[_-])(session|sess|auth|token|jwt|sid|csrf|xsrf|phpsessid|jsessionid|connect\.sid|access|refresh|login)(?:$|[_-])/i;
+const ANALYTICS_OR_CONSENT_COOKIE_RE = /(?:utm|consent|locale|region|^_ga|^_gid|^_fbp|^_gcl|^_lb_|qclid|cookie[-_]?id)/i;
+
 export function cookiesModule(redactedHeaders: Record<string, string | string[]>, isHttps: boolean): ScanModule {
   const raw = redactedHeaders['set-cookie'];
   const list = raw ? (Array.isArray(raw) ? raw : [raw]) : [];
   const findings: ScanFinding[] = [];
+  const nonSessionInsecureNames: string[] = [];
+  const nonSessionJsReadableNames: string[] = [];
+
   const analyzed = list.map((c) => {
     const [pair, ...attrParts] = c.split(';');
     const name = (pair ?? '').split('=')[0]?.trim() ?? '(unnamed)';
     const attrs = attrParts.map((a) => a.trim());
     const flags = { secure: attrs.some((a) => /^secure$/i.test(a)), httpOnly: attrs.some((a) => /^httponly$/i.test(a)), sameSite: attrs.find((a) => /^samesite=/i.test(a))?.split('=')[1] ?? 'None (default)' };
+    const isSessionCookie = SESSION_COOKIE_NAME_RE.test(name) && !ANALYTICS_OR_CONSENT_COOKIE_RE.test(name);
+
     if (isHttps && !flags.secure) {
-      findings.push({ code: 'COOKIE_MISSING_SECURE', title: `Cookie "${name}" missing the Secure attribute`, severity: 'MEDIUM', confidence: 'observed', description: `Cookie "${name}" can be sent over an unencrypted connection.`, recommendation: 'Set the Secure attribute on every cookie served over HTTPS.' });
+      if (isSessionCookie) {
+        findings.push({ code: 'COOKIE_MISSING_SECURE', title: `Session cookie "${name}" missing the Secure attribute`, severity: 'MEDIUM', confidence: 'observed', description: `Session cookie "${name}" can be sent over an unencrypted connection.`, recommendation: 'Set the Secure attribute on every session/authentication cookie served over HTTPS.' });
+      } else {
+        nonSessionInsecureNames.push(name);
+      }
     }
     if (!flags.httpOnly) {
-      findings.push({ code: 'COOKIE_MISSING_HTTPONLY', title: `Cookie "${name}" missing HttpOnly`, severity: 'LOW', confidence: 'observed', description: `Cookie "${name}" is readable by JavaScript, increasing XSS impact if a script-injection flaw exists elsewhere.`, recommendation: 'Set HttpOnly on cookies that do not need JavaScript access (e.g. session cookies).' });
+      if (isSessionCookie) {
+        findings.push({ code: 'COOKIE_MISSING_HTTPONLY', title: `Session cookie "${name}" missing HttpOnly`, severity: 'LOW', confidence: 'observed', description: `Session cookie "${name}" is readable by JavaScript, increasing XSS impact if a script-injection flaw exists elsewhere.`, recommendation: 'Set HttpOnly on session/authentication cookies so JavaScript cannot read them.' });
+      } else {
+        nonSessionJsReadableNames.push(name);
+      }
     }
-    if (/^none$/i.test(flags.sameSite)) {
-      findings.push({ code: 'COOKIE_SAMESITE_NONE', title: `Cookie "${name}" uses SameSite=None`, severity: 'LOW', confidence: 'observed', description: `Cookie "${name}" is sent on cross-site requests.`, recommendation: 'Use SameSite=Lax or Strict unless cross-site delivery is required; pair None with Secure.' });
+    if (/^none$/i.test(flags.sameSite) && isSessionCookie) {
+      findings.push({ code: 'COOKIE_SAMESITE_NONE', title: `Session cookie "${name}" uses SameSite=None`, severity: 'LOW', confidence: 'observed', description: `Session cookie "${name}" is sent on cross-site requests.`, recommendation: 'Use SameSite=Lax or Strict unless cross-site delivery is required; pair None with Secure.' });
     }
     return { name, ...flags };
   });
+
+  if (nonSessionInsecureNames.length > 0) {
+    findings.push({
+      code: 'COOKIE_NON_SESSION_MISSING_SECURE',
+      title: `${nonSessionInsecureNames.length} non-session cookie(s) missing the Secure attribute`,
+      severity: 'LOW',
+      confidence: 'observed',
+      description: `Non-session/analytics/preference cookie(s) (${nonSessionInsecureNames.slice(0, 6).join(', ')}${nonSessionInsecureNames.length > 6 ? ', ...' : ''}) lack the Secure flag over HTTPS.`,
+      recommendation: 'Set the Secure attribute on cookies served over HTTPS.',
+      evidence: { cookies: nonSessionInsecureNames.slice(0, 15) },
+    });
+  }
+  if (nonSessionJsReadableNames.length > 0) {
+    findings.push({
+      code: 'COOKIE_NON_SESSION_MISSING_HTTPONLY',
+      title: `${nonSessionJsReadableNames.length} analytics/consent/preference cookie(s) readable by JavaScript (no HttpOnly)`,
+      severity: 'INFORMATIONAL',
+      confidence: 'observed',
+      description: `Non-session cookie(s) (${nonSessionJsReadableNames.slice(0, 6).join(', ')}${nonSessionJsReadableNames.length > 6 ? ', ...' : ''}) omit HttpOnly. Analytics, consent, and locale cookies often require JavaScript access intentionally.`,
+      recommendation: 'Verify none of these cookies carry sensitive session or authentication state.',
+      evidence: { cookies: nonSessionJsReadableNames.slice(0, 15) },
+    });
+  }
+
   return { module: 'cookies', summary: list.length ? `${list.length} cookie(s) observed` : 'No cookies set on the homepage response', findings, data: { cookies: analyzed } };
 }
 

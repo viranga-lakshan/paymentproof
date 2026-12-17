@@ -65,9 +65,9 @@ export async function runPublicScan(
     : publicScanPolicy(finalUrl.hostname);
   const crawlModule = await websiteCrawlModule(res.url, {
     policy: crawlPolicy,
-    maxPages: opts.maxPages ?? 12,
-    maxDepth: opts.maxDepth ?? 2,
-    maxResources: 16,
+    maxPages: opts.maxPages ?? 100,
+    maxDepth: opts.maxDepth ?? 3,
+    maxResources: 50,
     rateLimitPerMinute: 120,
     initialSeedResponse: res,
   });

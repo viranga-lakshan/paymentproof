@@ -1,7 +1,35 @@
 import { createHash } from 'node:crypto';
+import { redactSensitiveText } from './production-safety-guard';
 
 function pdfEscape(value: string): string {
   return value.replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)').replace(/[^\x20-\x7E]/g, '?');
+}
+
+function formatEvidenceLines(ev: unknown, evRec: Record<string, unknown> | null): string[] {
+  const out: string[] = [];
+  if (ev && typeof ev === 'object') {
+    const parts: string[] = [];
+    for (const [k, v] of Object.entries(ev as Record<string, unknown>)) {
+      if (v === undefined || v === null || v === '' || k === 'module') continue;
+      if (Array.isArray(v)) {
+        if (v.length > 0) parts.push(`${k}=${v.slice(0, 8).map((x) => redactSensitiveText(String(x))).join(', ')}`);
+      } else if (typeof v === 'object') {
+        parts.push(`${k}=${redactSensitiveText(JSON.stringify(v)).slice(0, 140)}`);
+      } else {
+        parts.push(`${k}=${redactSensitiveText(String(v)).slice(0, 180)}`);
+      }
+    }
+    if (parts.length > 0) {
+      out.push(`Evidence: ${parts.join(' | ')}`);
+    }
+  }
+  if (evRec?.bodyExcerpt) {
+    out.push(`Observed Excerpt: ${redactSensitiveText(String(evRec.bodyExcerpt)).slice(0, 220)}`);
+  }
+  if (evRec?.sha256) {
+    out.push(`Evidence SHA-256: ${String(evRec.sha256)}`);
+  }
+  return out;
 }
 
 /** Small dependency-free PDF renderer for redacted assessment summaries. */
@@ -22,6 +50,40 @@ export function renderAssessmentPdf(input: {
     notTestedChecks?: Array<{ check: string; reason: string }>;
     coverageNote?: string;
     limitationsNote?: string;
+  };
+  paymentAssessment?: {
+    productionOnlyMode?: boolean;
+    authContextUsed?: string;
+    providerDetectionStatus?: string;
+    providersDetected?: string[];
+    paymentRoutingEndpoints?: string[];
+    paymentFlowMap?: Array<{ stage: string; status: string; endpoints?: string[]; notes?: string }>;
+    notTestedChecks?: Array<{ check: string; reason: string }>;
+    limitationsNote?: string;
+  };
+  browserAssessment?: {
+    status?: string;
+    authStatus?: string;
+    authNote?: string;
+    pagesVisitedCount?: number;
+    pagesVisited?: Array<{ url: string; status: number; title?: string }>;
+    discoveredApiEndpoints?: string[];
+    paymentProvidersDetected?: string[];
+    sanitizedHarCount?: number;
+    sanitizedHarSample?: Array<{ url: string; method: string; status?: number; contentType?: string; blockedByGuard?: boolean }>;
+    cookiesObservedCount?: number;
+    sensitiveStorageKeys?: string[];
+    blockedRequestsCount?: number;
+    thirdPartyAllowedCount?: number;
+    screenshotsCaptured?: number;
+    cleanupCompleted?: boolean;
+  };
+  credentialVerification?: {
+    configured?: boolean;
+    authType?: string;
+    accountA?: { status?: string; detail?: string };
+    accountB?: { status?: string; detail?: string };
+    browserAuth?: { status?: string; detail?: string };
   };
   findings: Array<Record<string, unknown>>;
 }): { bytes: Buffer; sha256: string } {
@@ -47,6 +109,14 @@ export function renderAssessmentPdf(input: {
     input.scopeNote,
     '',
   ];
+  if (input.credentialVerification) {
+    const cv = input.credentialVerification;
+    lines.push('AUTHENTICATION & COVERAGE SUMMARY');
+    lines.push(`Auth Type: ${cv.authType ?? 'NONE'} | Browser Auth: ${cv.browserAuth?.status ?? 'UNAUTHENTICATED'}`);
+    if (cv.accountA) lines.push(`Account A API Auth: ${cv.accountA.status ?? 'NOT_CONFIGURED'} - ${cv.accountA.detail ?? ''}`);
+    if (cv.accountB) lines.push(`Account B API Auth: ${cv.accountB.status ?? 'NOT_CONFIGURED'} - ${cv.accountB.detail ?? ''}`);
+    lines.push('');
+  }
   if (input.moduleStatuses && input.moduleStatuses.length > 0) {
     lines.push('MODULE EXECUTION STATUS');
     for (const mod of input.moduleStatuses) {
@@ -64,7 +134,7 @@ export function renderAssessmentPdf(input: {
     }
     if (ag.inventory && ag.inventory.length > 0) {
       lines.push(`REST & API Inventory (${ag.inventory.length} endpoint(s)):`);
-      for (const ep of ag.inventory.slice(0, 25)) {
+      for (const ep of ag.inventory.slice(0, 40)) {
         lines.push(`  - [${(ep.methods ?? ['GET']).join(',')}] ${ep.endpoint} (v=${ep.version ?? 'unversioned'}, auth=${ep.authRequirement ?? 'UNKNOWN'}, src=${ep.discoverySource ?? 'discovery'})`);
       }
     }
@@ -84,6 +154,56 @@ export function renderAssessmentPdf(input: {
     if (ag.limitationsNote) lines.push(`Limitations: ${ag.limitationsNote}`);
     lines.push('');
   }
+  if (input.paymentAssessment) {
+    const pa = input.paymentAssessment;
+    lines.push('PAYMENT & E-COMMERCE SECURITY ASSESSMENT');
+    lines.push(`Production-Only Safety Mode: ${pa.productionOnlyMode ? 'ENABLED (mutating checkout/payment/refund/webhook requests blocked)' : 'STANDARD'}`);
+    if (pa.authContextUsed) lines.push(`Authentication Context: ${pa.authContextUsed}`);
+    lines.push(`Provider Detection Status: ${pa.providerDetectionStatus ?? (pa.providersDetected?.length ? 'PROVIDER_DETECTED' : 'PROVIDER_NOT_OBSERVED')}`);
+    lines.push(`Payment Providers Detected: ${pa.providersDetected && pa.providersDetected.length > 0 ? pa.providersDetected.join(', ') : 'None observed publicly'}`);
+    if (pa.paymentRoutingEndpoints && pa.paymentRoutingEndpoints.length > 0) {
+      lines.push(`Payment Routing / Checkout Endpoints: ${pa.paymentRoutingEndpoints.join(', ')}`);
+    }
+    if (pa.paymentFlowMap && pa.paymentFlowMap.length > 0) {
+      lines.push('Payment Flow Map:');
+      for (const st of pa.paymentFlowMap) {
+        const eps = st.endpoints && st.endpoints.length > 0 ? ` [${st.endpoints.join(', ')}]` : '';
+        lines.push(`  - ${st.stage}: ${st.status}${eps}${st.notes ? ` - ${st.notes}` : ''}`);
+      }
+    }
+    if (pa.notTestedChecks && pa.notTestedChecks.length > 0) {
+      lines.push('Prohibited / Not-Tested Payment Checks:');
+      for (const nt of pa.notTestedChecks) {
+        lines.push(`  - [NOT_TESTED] ${nt.check}: ${nt.reason}`);
+      }
+    }
+    if (pa.limitationsNote) lines.push(`Limitations: ${pa.limitationsNote}`);
+    lines.push('');
+  }
+  if (input.browserAssessment) {
+    const ba = input.browserAssessment;
+    lines.push('BROWSER & NETWORK ASSESSMENT (ISOLATED CHROMIUM)');
+    lines.push(`Browser Status: ${ba.status ?? 'COMPLETED'} | Auth Status: ${ba.authStatus ?? 'UNAUTHENTICATED'} | Cleanup: ${ba.cleanupCompleted ? 'VERIFIED' : 'PENDING'}`);
+    if (ba.authNote) lines.push(`Auth Note: ${ba.authNote}`);
+    lines.push(`Pages Visited: ${ba.pagesVisitedCount ?? ba.pagesVisited?.length ?? 0} | Sanitized Network Events: ${ba.sanitizedHarCount ?? 0} | Third-Party Static Allowed: ${ba.thirdPartyAllowedCount ?? 0} | Unsafe/Out-of-Scope Blocked: ${ba.blockedRequestsCount ?? 0}`);
+    lines.push(`Browser Cookies Observed: ${ba.cookiesObservedCount ?? 0} | Screenshots Captured: ${ba.screenshotsCaptured ?? 0}`);
+    if (ba.paymentProvidersDetected && ba.paymentProvidersDetected.length > 0) {
+      lines.push(`Browser Payment SDKs Observed: ${ba.paymentProvidersDetected.join(', ')}`);
+    }
+    if (ba.discoveredApiEndpoints && ba.discoveredApiEndpoints.length > 0) {
+      lines.push(`Browser-Discovered APIs: ${ba.discoveredApiEndpoints.slice(0, 25).join(', ')}`);
+    }
+    if (ba.sanitizedHarSample && ba.sanitizedHarSample.length > 0) {
+      lines.push('Browser Network Sample:');
+      for (const h of ba.sanitizedHarSample.slice(0, 12)) {
+        lines.push(`  - [${h.method} ${h.blockedByGuard ? 'BLOCKED' : (h.status ?? 0)}] ${h.url}${h.contentType ? ` (${h.contentType})` : ''}`);
+      }
+    }
+    if (ba.sensitiveStorageKeys && ba.sensitiveStorageKeys.length > 0) {
+      lines.push(`Sensitive Storage Keys: ${ba.sensitiveStorageKeys.join(', ')}`);
+    }
+    lines.push('');
+  }
   const appendSection = (heading: string, items: Array<Record<string, unknown>>) => {
     lines.push(`${heading} (${items.length})`);
     if (items.length === 0) {
@@ -93,12 +213,14 @@ export function renderAssessmentPdf(input: {
     }
     for (const [index, finding] of items.entries()) {
       const occ = Number(finding.occurrenceCount ?? 1);
+      const evRec = finding.evidenceRecord && typeof finding.evidenceRecord === 'object' ? (finding.evidenceRecord as Record<string, unknown>) : null;
       lines.push(
         `${index + 1}. [${String(finding.severity ?? 'UNRATED')} | ${String(finding.confidence ?? 'MEDIUM')}] ${String(finding.title ?? finding.code ?? 'Finding')}${occ > 1 ? ` (grouped x${occ})` : ''}`,
         ...(finding.endpoint ? [`Endpoint: ${String(finding.method ?? 'GET')} ${String(finding.endpoint)}`] : []),
         String(finding.description ?? ''),
         ...(finding.technicalImpact ? [`Impact: ${String(finding.technicalImpact)}`] : []),
         ...(finding.reproduction ? [`Reproduction: ${String(finding.reproduction)}`] : []),
+        ...formatEvidenceLines(finding.evidence, evRec),
         `Recommendation: ${String(finding.recommendation ?? 'Manual review required.')}`,
         '',
       );

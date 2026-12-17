@@ -1,5 +1,6 @@
 import { redactHeaders, redactString, safeFetch, type NetworkPolicy, type SafeResponse } from '@paymentproof/security-utils';
 import { randomUUID } from 'node:crypto';
+import { isLikelyApiEndpoint } from './api-endpoint-selector';
 import type { ScanModule } from '../../lib/scan-modules';
 
 export type Classification = 'CONFIRMED' | 'POTENTIAL' | 'INFORMATIONAL' | 'NOT_TESTED' | 'ERROR';
@@ -162,7 +163,9 @@ export async function runAdvancedApiAndGraphqlAssessment(input: {
   let publicDocsFound = 0;
 
   const upsertInventory = (entry: Omit<ApiInventoryEntry, 'host' | 'version'>) => {
-    const cleanPath = entry.endpoint.split('?')[0] || '/';
+    const raw = (entry.endpoint.split('?')[0] || '/').split(/['"`),;\s]/)[0] || '/';
+    const cleanPath = raw.startsWith('/') ? raw : `/${raw}`;
+    if (!isLikelyApiEndpoint(cleanPath)) return;
     const key = cleanPath;
     const existing = inventoryMap.get(key);
     if (existing) {
@@ -308,24 +311,24 @@ export async function runAdvancedApiAndGraphqlAssessment(input: {
     } catch { /* Bounded probe failure; continue safely */ }
   }
 
-  // 3. Check for deprecated / multiple API versions in inventory
+  // 3. Check only for explicitly deprecated API routes (v1/v2 coexistence alone is not a vulnerability)
   const versions = new Set([...inventoryMap.values()].map((e) => e.version).filter((v) => v !== 'unversioned'));
   const deprecatedCount = [...inventoryMap.values()].filter((e) => e.deprecated).length;
-  if (versions.size > 1 || deprecatedCount > 0) {
+  if (deprecatedCount > 0) {
     findings.push(makeFinding({
       code: 'API_MULTIPLE_OR_DEPRECATED_VERSIONS',
       category: 'API Configuration',
-      title: 'Multiple or deprecated API versions detected in public surface',
-      endpoint: [...inventoryMap.values()].find((e) => e.deprecated || e.version !== 'unversioned')?.endpoint ?? '/',
+      title: 'Deprecated API routes detected in public specification',
+      endpoint: [...inventoryMap.values()].find((e) => e.deprecated)?.endpoint ?? '/',
       method: 'GET',
       severity: 'LOW',
       confidence: 'MEDIUM',
       classification: 'INFORMATIONAL',
       discoverySource: 'api_inventory',
-      description: `Detected API version(s): ${[...versions].join(', ') || 'none'}${deprecatedCount > 0 ? ` (${deprecatedCount} deprecated route(s))` : ''}.`,
-      technicalImpact: 'Older API versions often lack newer authorization, rate-limiting, or validation fixes.',
-      reproduction: 'Observed across discovered OpenAPI and frontend API references.',
-      recommendation: 'Decommission deprecated API versions and ensure consistent security controls across all active versions.',
+      description: `Detected ${deprecatedCount} deprecated route(s) across API version(s): ${[...versions].join(', ') || 'unversioned'}.`,
+      technicalImpact: 'Deprecated API routes can lag behind newer authorization or validation controls.',
+      reproduction: 'Observed in discovered OpenAPI specification.',
+      recommendation: 'Decommission deprecated API routes or confirm they enforce equivalent authorization and validation.',
       evidence: { versions: [...versions], deprecatedCount },
     }));
   }

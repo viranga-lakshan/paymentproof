@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { config } from '../../config/env';
 
 export type ApiAuthzStoredConfig = {
-  authType: 'BEARER' | 'BASIC' | 'SESSION_LOGIN';
+  authType: 'BEARER' | 'COOKIE' | 'API_KEY' | 'BASIC' | 'SESSION_LOGIN';
   unauthenticatedPath: string;
   ownerResourcePath: string;
   crossTenantResourcePath: string;
   endpoints: string[];
+  customHeaders?: Record<string, string>;
   accountAEmail?: string;
   accountAPassword?: string;
   accountBEmail?: string;
@@ -80,6 +81,7 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
         ownerResourcePath: dec.ownerResourcePath,
         crossTenantResourcePath: dec.crossTenantResourcePath,
         endpoints: dec.endpoints,
+        customHeaders: dec.customHeaders ?? {},
         accountAEmail: dec.accountAEmail ?? null,
         hasAccountAPassword: Boolean(dec.accountAPassword),
         accountBEmail: dec.accountBEmail ?? null,
