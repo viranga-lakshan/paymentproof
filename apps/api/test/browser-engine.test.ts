@@ -144,4 +144,69 @@ describe('automated Playwright browser assessment engine', () => {
       await site.close();
     }
   }, 25_000);
+
+  it('captures sanitized request/response bodies for in-scope cart/checkout traffic, redacts them, and never captures third-party bodies', async () => {
+    let checkoutHits = 0;
+    const site = await startLabSite((req, res) => {
+      const url = req.url ?? '/';
+      if (url === '/api/cart') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({ items: [{ sku: 'a', unitPrice: 10, quantity: 2 }], subtotal: 20, currency: 'USD' }),
+        );
+        return;
+      }
+      if (url.startsWith('/api/checkout')) {
+        checkoutHits += 1;
+        res.writeHead(500).end('Blocked checkout should never reach server');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' }).end(`
+        <html>
+          <head><title>Synthetic Shop</title></head>
+          <body>
+            <script>
+              fetch('/api/cart');
+              fetch('/api/checkout', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ unitPrice: 1, quantity: 1, cardNumber: '4111111111111111', cvv: '123' }),
+              }).catch(() => {});
+            </script>
+          </body>
+        </html>
+      `);
+    });
+
+    try {
+      const res = await runAutomatedBrowserAssessment({
+        targetUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        allowPrivateNetworks: true,
+        maxPages: 1,
+        timeoutMs: 15_000,
+      });
+
+      expect(checkoutHits).toBe(0);
+      expect(res.cleanupCompleted).toBe(true);
+
+      const cartEntry = res.sanitizedHar.find((h) => h.url.includes('/api/cart') && !h.blockedByGuard);
+      expect(cartEntry).toBeDefined();
+      expect(cartEntry!.responseBodyCaptured).toBe(true);
+      expect(cartEntry!.sanitizedResponseBody).toContain('"unitPrice":10');
+      expect(cartEntry!.redactionApplied).toBe(true);
+
+      const checkoutEntry = res.sanitizedHar.find((h) => h.url.includes('/api/checkout') && h.blockedByGuard);
+      expect(checkoutEntry).toBeDefined();
+      expect(checkoutEntry!.requestBodyCaptured).toBe(true);
+      expect(checkoutEntry!.sanitizedRequestBody).toContain('"unitPrice":1');
+      expect(checkoutEntry!.sanitizedRequestBody).not.toContain('4111111111111111');
+      expect(checkoutEntry!.sanitizedRequestBody).not.toContain('"cvv":"123"');
+
+      const harText = JSON.stringify(res.sanitizedHar);
+      expect(harText).not.toContain('4111111111111111');
+      expect(harText).not.toContain('"cvv":"123"');
+    } finally {
+      await site.close();
+    }
+  }, 25_000);
 });

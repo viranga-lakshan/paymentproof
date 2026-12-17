@@ -26,6 +26,15 @@ function formatEvidenceLines(ev: unknown, evRec: Record<string, unknown> | null)
   if (evRec?.bodyExcerpt) {
     out.push(`Observed Excerpt: ${redactSensitiveText(String(evRec.bodyExcerpt)).slice(0, 220)}`);
   }
+  if (evRec?.sanitizedRequestBody) {
+    out.push(`Sanitized Request Body: ${redactSensitiveText(String(evRec.sanitizedRequestBody)).slice(0, 220)}`);
+  }
+  if (evRec?.sanitizedResponseBody) {
+    out.push(`Sanitized Response Body: ${redactSensitiveText(String(evRec.sanitizedResponseBody)).slice(0, 220)}`);
+  }
+  if (evRec?.testEnvironment) {
+    out.push(`Test Environment: ${String(evRec.testEnvironment)}`);
+  }
   if (evRec?.sha256) {
     out.push(`Evidence SHA-256: ${String(evRec.sha256)}`);
   }
@@ -53,12 +62,19 @@ export function renderAssessmentPdf(input: {
   };
   paymentAssessment?: {
     productionOnlyMode?: boolean;
+    testEnvironment?: string;
     authContextUsed?: string;
     providerDetectionStatus?: string;
     providersDetected?: string[];
     paymentRoutingEndpoints?: string[];
     paymentFlowMap?: Array<{ stage: string; status: string; endpoints?: string[]; notes?: string }>;
     notTestedChecks?: Array<{ check: string; reason: string }>;
+    testCoverage?: {
+      priceValidation?: { checked?: boolean; findingCount?: number };
+      cartIntegrity?: { checked?: boolean; findingCount?: number };
+      orderIntegrity?: { checked?: boolean; findingCount?: number };
+      paymentVerification?: { checked?: boolean; findingCount?: number };
+    };
     limitationsNote?: string;
   };
   browserAssessment?: {
@@ -158,7 +174,16 @@ export function renderAssessmentPdf(input: {
     const pa = input.paymentAssessment;
     lines.push('PAYMENT & E-COMMERCE SECURITY ASSESSMENT');
     lines.push(`Production-Only Safety Mode: ${pa.productionOnlyMode ? 'ENABLED (mutating checkout/payment/refund/webhook requests blocked)' : 'STANDARD'}`);
+    if (pa.testEnvironment) lines.push(`Test Environment: ${pa.testEnvironment}`);
     if (pa.authContextUsed) lines.push(`Authentication Context: ${pa.authContextUsed}`);
+    if (pa.testCoverage) {
+      const tc = pa.testCoverage;
+      lines.push('Payment & Price Integrity Test Coverage:');
+      lines.push(`  - Server-Side Price Validation: ${tc.priceValidation?.checked ? `CHECKED (${tc.priceValidation.findingCount ?? 0} observation(s))` : 'NOT_TESTED (no client-submitted price evidence captured)'}`);
+      lines.push(`  - Cart Integrity: ${tc.cartIntegrity?.checked ? `CHECKED (${tc.cartIntegrity.findingCount ?? 0} observation(s))` : 'NOT_TESTED (no cart response evidence captured)'}`);
+      lines.push(`  - Order/Payment Integrity: ${tc.orderIntegrity?.checked ? `CHECKED (${tc.orderIntegrity.findingCount ?? 0} observation(s))` : 'NOT_TESTED (no order/payment response evidence captured)'}`);
+      lines.push(`  - Payment Verification / Webhook Idempotency: ${tc.paymentVerification?.checked ? `CHECKED (${tc.paymentVerification.findingCount ?? 0} observation(s))` : 'NOT_TESTED (no payment-related evidence captured)'}`);
+    }
     lines.push(`Provider Detection Status: ${pa.providerDetectionStatus ?? (pa.providersDetected?.length ? 'PROVIDER_DETECTED' : 'PROVIDER_NOT_OBSERVED')}`);
     lines.push(`Payment Providers Detected: ${pa.providersDetected && pa.providersDetected.length > 0 ? pa.providersDetected.join(', ') : 'None observed publicly'}`);
     if (pa.paymentRoutingEndpoints && pa.paymentRoutingEndpoints.length > 0) {

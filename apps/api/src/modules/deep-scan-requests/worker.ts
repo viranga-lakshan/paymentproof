@@ -323,6 +323,7 @@ export function startDeepScanWorker(): () => Promise<void> {
             discoveredEndpoints: [...discoveredApiSet],
             browserProviders: browserAssessment?.paymentProvidersDetected,
             authConfig: decryptedApiConfig,
+            harEvidence: browserAssessment?.sanitizedHar,
           });
           rawFindings.push(...paymentRes.findings);
           requestsSent += paymentRes.requestsSent;

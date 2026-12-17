@@ -8,8 +8,10 @@ import {
 import {
   buildEvidenceRecord,
   runProductionPaymentSecurityAssessment,
+  type EvidenceRecord,
 } from '../src/modules/deep-scan-requests/payment-security-engine';
 import { runReadOnlyApiAuthorizationChecks } from '../src/modules/deep-scan-requests/api-authz-live';
+import { runAutomatedBrowserAssessment, type SanitizedHarEntry } from '../src/modules/deep-scan-requests/browser-engine';
 import { renderAssessmentPdf } from '../src/modules/deep-scan-requests/pdf-report';
 import { cookiesModule } from '../src/lib/scan-modules';
 import type { ApiAuthzStoredConfig } from '../src/modules/deep-scan-requests/website-config';
@@ -85,6 +87,7 @@ describe('authenticated production payment security engine', () => {
       reproductionSteps: 'GET /api/orders',
       confidence: 'MEDIUM',
       classification: 'POTENTIAL',
+      testEnvironment: 'PRODUCTION',
     });
     expect(ev.sha256.length).toBe(64);
     expect(ev.relevantHeaders.authorization).toBe('[REDACTED]');
@@ -215,4 +218,197 @@ describe('authenticated production payment security engine', () => {
       await site.close();
     }
   });
+
+  it('derives price-validation, cart-integrity, order-integrity, and idempotency findings from captured HAR evidence', async () => {
+    const harEvidence: SanitizedHarEntry[] = [
+      // Attempted (blocked) checkout POST carrying a client-submitted price field.
+      {
+        url: '/api/checkout',
+        method: 'POST',
+        resourceType: 'fetch',
+        contentType: '',
+        durationMs: 0,
+        sanitizedRequestHeaders: {},
+        sanitizedResponseHeaders: {},
+        responseExcerpt: '',
+        blockedByGuard: true,
+        blockReason: 'HTTP POST is blocked in production-safe mode to prevent state or financial changes.',
+        sanitizedRequestBody: JSON.stringify({ unitPrice: 1, quantity: 1 }),
+        requestBodyCaptured: true,
+        responseBodyCaptured: false,
+        bodyTruncated: false,
+        redactionApplied: true,
+      },
+      // Genuinely observed cart response with a subtotal, currency, and quantity problem.
+      {
+        url: '/api/cart',
+        method: 'GET',
+        resourceType: 'fetch',
+        status: 200,
+        contentType: 'application/json',
+        durationMs: 5,
+        sanitizedRequestHeaders: {},
+        sanitizedResponseHeaders: {},
+        responseExcerpt: '',
+        sanitizedRequestBody: undefined,
+        sanitizedResponseBody: JSON.stringify({
+          items: [
+            { sku: 'a', unitPrice: 10, quantity: 2, currency: 'USD' },
+            { sku: 'b', unitPrice: 5, quantity: -1, currency: 'EUR' },
+          ],
+          subtotal: 999,
+          currency: 'USD',
+        }),
+        requestBodyCaptured: false,
+        responseBodyCaptured: true,
+        bodyTruncated: false,
+        redactionApplied: true,
+      },
+      // Same shape, but flagged truncated: must be skipped by the cart-integrity check.
+      {
+        url: '/api/cart?variant=2',
+        method: 'GET',
+        resourceType: 'fetch',
+        status: 200,
+        contentType: 'application/json',
+        durationMs: 5,
+        sanitizedRequestHeaders: {},
+        sanitizedResponseHeaders: {},
+        responseExcerpt: '',
+        sanitizedResponseBody: JSON.stringify({ items: [{ sku: 'a', unitPrice: 10, quantity: 2 }], subtotal: 999 }),
+        requestBodyCaptured: false,
+        responseBodyCaptured: true,
+        bodyTruncated: true,
+        redactionApplied: true,
+      },
+      // Order read showing a status + amount inconsistency.
+      {
+        url: '/api/orders/order-1',
+        method: 'GET',
+        resourceType: 'fetch',
+        status: 200,
+        contentType: 'application/json',
+        durationMs: 5,
+        sanitizedRequestHeaders: {},
+        sanitizedResponseHeaders: {},
+        responseExcerpt: '',
+        sanitizedResponseBody: JSON.stringify({ orderStatus: 'FULFILLED', paymentStatus: 'UNPAID', total: 100, paymentAmount: 40 }),
+        requestBodyCaptured: false,
+        responseBodyCaptured: true,
+        bodyTruncated: false,
+        redactionApplied: true,
+      },
+      // Payment confirmation response exposing an idempotency/event-id field.
+      {
+        url: '/api/payments/confirm',
+        method: 'GET',
+        resourceType: 'fetch',
+        status: 200,
+        contentType: 'application/json',
+        durationMs: 5,
+        sanitizedRequestHeaders: {},
+        sanitizedResponseHeaders: {},
+        responseExcerpt: '',
+        sanitizedResponseBody: JSON.stringify({ eventId: 'evt_123', status: 'ok' }),
+        requestBodyCaptured: false,
+        responseBodyCaptured: true,
+        bodyTruncated: false,
+        redactionApplied: true,
+      },
+    ];
+
+    const res = await runProductionPaymentSecurityAssessment({
+      scanId: 'scan-har-evidence',
+      targetUrl: 'https://shop.example.com',
+      policy: { allowedHostPatterns: ['shop.example.com'], allowPrivateNetworks: false },
+      harEvidence,
+    });
+
+    expect(res.testEnvironment).toBe('PRODUCTION');
+
+    const byCode = (code: string) => res.findings.filter((f) => f.code === code);
+    expect(byCode('PAYMENT_CLIENT_SUBMITTED_PRICE_FIELD').length).toBe(1);
+    expect(String(byCode('PAYMENT_CLIENT_SUBMITTED_PRICE_FIELD')[0]!.description)).toContain('blocked by ProductionSafetyGuard');
+
+    expect(byCode('PAYMENT_CART_SUBTOTAL_MISMATCH').length).toBe(1);
+    expect(byCode('PAYMENT_CART_CURRENCY_INCONSISTENCY').length).toBe(1);
+    expect(byCode('PAYMENT_CART_INVALID_QUANTITY_ACCEPTED').length).toBe(1);
+    // The truncated /api/cart?variant=2 entry must never produce a second subtotal finding.
+    expect(res.findings.filter((f) => f.endpoint === '/api/cart?variant=2').length).toBe(0);
+
+    expect(byCode('PAYMENT_ORDER_STATUS_INCONSISTENCY').length).toBe(1);
+    const orderFinding = byCode('PAYMENT_ORDER_STATUS_INCONSISTENCY')[0]!;
+    expect(String(orderFinding.description)).toContain('does not match recorded payment amount');
+
+    expect(byCode('PAYMENT_IDEMPOTENCY_FIELD_OBSERVED').length).toBe(1);
+    expect(byCode('PAYMENT_IDEMPOTENCY_FIELD_OBSERVED')[0]!.classification).toBe('INFORMATIONAL');
+
+    expect(res.findings.every((f) => f.classification !== 'CONFIRMED')).toBe(true);
+    for (const f of res.findings) {
+      const ev = f.evidenceRecord as EvidenceRecord;
+      expect(ev.testEnvironment).toBe('PRODUCTION');
+      expect(ev.sha256.length).toBe(64);
+    }
+
+    expect(res.testCoverage.priceValidation.checked).toBe(true);
+    expect(res.testCoverage.cartIntegrity.checked).toBe(true);
+    expect(res.testCoverage.orderIntegrity.checked).toBe(true);
+    expect(res.testCoverage.paymentVerification.checked).toBe(true);
+    expect(res.notTestedChecks.some((c) => c.check === 'Active Server-Side Price/Quantity Tampering Verification')).toBe(true);
+
+    const pdf = renderAssessmentPdf({
+      title: 'HAR Evidence Payment PDF Test',
+      generatedAt: new Date(),
+      requestId: 'req-har-1',
+      runId: 'run-har-1',
+      host: 'shop.example.com',
+      status: 'COMPLETED',
+      summary: res.summary,
+      scopeNote: res.limitationsNote,
+      paymentAssessment: res,
+      findings: res.findings,
+    });
+    const pdfText = pdf.bytes.toString('ascii');
+    expect(pdfText).toContain('Payment & Price Integrity Test Coverage');
+    expect(pdfText).toContain('Server-Side Price Validation: CHECKED');
+    expect(pdfText).toContain('Sanitized Request Body:');
+    expect(pdfText).toContain('Test Environment: PRODUCTION');
+  });
+
+  it('runs active price-validation checks against a synthetic lab site end-to-end through the browser engine', async () => {
+    const site = await startLabSite((req, res) => {
+      const url = req.url ?? '/';
+      if (url === '/api/cart') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({ items: [{ sku: 'a', unitPrice: 15, quantity: 3 }], subtotal: 999, currency: 'USD' }),
+        );
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' }).end(
+        '<html><body><script>fetch("/api/cart");</script></body></html>',
+      );
+    });
+
+    try {
+      const browserRes = await runAutomatedBrowserAssessment({
+        targetUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        allowPrivateNetworks: true,
+        maxPages: 1,
+        timeoutMs: 15_000,
+      });
+
+      const paymentRes = await runProductionPaymentSecurityAssessment({
+        scanId: 'scan-lab-e2e',
+        targetUrl: site.url,
+        policy: { allowedHostPatterns: ['127.0.0.1'], allowPrivateNetworks: true },
+        harEvidence: browserRes.sanitizedHar,
+      });
+
+      expect(paymentRes.testEnvironment).toBe('LOCAL_LAB');
+      expect(paymentRes.findings.some((f) => f.code === 'PAYMENT_CART_SUBTOTAL_MISMATCH')).toBe(true);
+    } finally {
+      await site.close();
+    }
+  }, 25_000);
 });
