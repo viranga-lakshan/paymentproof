@@ -584,6 +584,8 @@ export function startDeepScanWorker(): () => Promise<void> {
 
         // Executive narrative (optional SLM, deterministic fallback) for the report.
         const enrichedForReport = findings.map(enrichFinding);
+        // Surface the per-finding attacker narrative inline (dashboard reads results.findings).
+        const findingsWithNarrative = findings.map((f, index) => ({ ...f, attackerNarrative: enrichedForReport[index]!.attackerNarrative }));
         const reportSummary = buildReportSummary(enrichedForReport, { host: request.websiteHost, environment: paymentAssessment?.testEnvironment });
         const executiveNarrative = await generateExecutiveNarrative({
           host: request.websiteHost,
@@ -761,7 +763,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           ...(apiGraphqlAssessment ? { apiGraphqlAssessment } : {}),
           ...(paymentAssessment ? { paymentAssessment } : {}),
           moduleStatuses,
-          findings,
+          findings: findingsWithNarrative,
           ...(findingDelta ? { findingDelta } : {}),
         };
         const completed = await prisma.$executeRawUnsafe(
