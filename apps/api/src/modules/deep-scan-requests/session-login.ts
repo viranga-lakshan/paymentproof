@@ -1,5 +1,6 @@
 import { safeFetch, type NetworkPolicy } from '@paymentproof/security-utils';
 import { isLabHostAllowed } from '../../lib/network';
+import { discoverLoginFlow, isIdentityProviderHost, type LoginDiscoveryResult } from './login-flow-discovery';
 import { assertSafeProductionRequest } from './production-safety-guard';
 import type { ApiAuthzStoredConfig } from './website-config';
 
@@ -70,7 +71,9 @@ export async function performSessionLogin(input: {
   if (url.username || url.password || url.hash) {
     return { success: false, error: 'Login URL must not contain embedded credentials or a fragment.' };
   }
+  const idpHost = url.protocol === 'https:' && isIdentityProviderHost(url.hostname);
   const inScope =
+    idpHost ||
     url.origin === base.origin ||
     input.approvedScope.some((h) => url.hostname === h || url.hostname.endsWith(`.${h}`));
   if (!inScope) {
@@ -85,13 +88,21 @@ export async function performSessionLogin(input: {
 
   const emailField = authConfig.loginEmailField?.trim() || 'email';
   const passwordField = authConfig.loginPasswordField?.trim() || 'password';
-  const body = JSON.stringify({
-    [emailField]: input.email,
-    [passwordField]: input.password,
-    ...(authConfig.loginExtraFields ?? {}),
-  });
+  const template = authConfig.loginBodyTemplate;
+  const templateIsJson = !template || /json/i.test(authConfig.loginHeaders?.['content-type'] ?? 'json');
+  const fill = (value: string) => (templateIsJson ? JSON.stringify(value).slice(1, -1) : encodeURIComponent(value));
+  const body = template
+    ? template.split('{{email}}').join(fill(input.email)).split('{{password}}').join(fill(input.password))
+    : JSON.stringify({
+        [emailField]: input.email,
+        [passwordField]: input.password,
+        ...(authConfig.loginExtraFields ?? {}),
+      });
 
-  const policy: NetworkPolicy = { allowedHostPatterns: input.approvedScope, allowPrivateNetworks: isLabHostAllowed(base.hostname) };
+  const policy: NetworkPolicy = {
+    allowedHostPatterns: idpHost ? [...input.approvedScope, url.hostname] : input.approvedScope,
+    allowPrivateNetworks: isLabHostAllowed(base.hostname),
+  };
   let response: Awaited<ReturnType<typeof safeFetch>>;
   try {
     response = await safeFetch(url.toString(), policy, {
@@ -100,7 +111,7 @@ export async function performSessionLogin(input: {
       maxBytes: 64 * 1024,
       maxRedirects: 0,
       followRedirects: false,
-      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      headers: { accept: 'application/json', 'content-type': 'application/json', ...(template ? authConfig.loginHeaders ?? {} : {}) },
       body,
     });
   } catch (err) {
@@ -205,4 +216,45 @@ export async function refreshSessionLoginCredentials(input: {
   }
 
   return { config: next, changed, accountA, accountB };
+}
+
+/**
+ * SESSION_LOGIN sites need their login API shape only once. When the operator
+ * supplied just the test account email/password, log in through the real login
+ * page in a browser and learn the shape automatically, merging it into the
+ * returned config (the caller persists it).
+ */
+export async function ensureLoginShape(input: {
+  baseUrl: string;
+  approvedScope: string[];
+  authConfig: ApiAuthzStoredConfig;
+  allowPrivateNetworks?: boolean;
+}): Promise<{ config: ApiAuthzStoredConfig; changed: boolean; discovery?: LoginDiscoveryResult }> {
+  const cfg = input.authConfig;
+  if (cfg.authType !== 'SESSION_LOGIN' || cfg.loginPath?.trim() || !cfg.accountAEmail || !cfg.accountAPassword) {
+    return { config: cfg, changed: false };
+  }
+  const discovery = await discoverLoginFlow({
+    baseUrl: input.baseUrl,
+    approvedScope: input.approvedScope,
+    email: cfg.accountAEmail,
+    password: cfg.accountAPassword,
+    allowPrivateNetworks: input.allowPrivateNetworks,
+  });
+  if (!discovery.success) return { config: cfg, changed: false, discovery };
+  return { config: applyLoginDiscovery(cfg, discovery), changed: true, discovery };
+}
+
+export function applyLoginDiscovery(cfg: ApiAuthzStoredConfig, d: LoginDiscoveryResult): ApiAuthzStoredConfig {
+  return {
+    ...cfg,
+    loginPath: d.loginPath ?? cfg.loginPath,
+    loginEmailField: d.loginEmailField ?? cfg.loginEmailField,
+    loginPasswordField: d.loginPasswordField ?? cfg.loginPasswordField,
+    loginTokenJsonPath: d.loginTokenJsonPath ?? cfg.loginTokenJsonPath,
+    loginTokenHeaderName: d.loginTokenHeaderName ?? cfg.loginTokenHeaderName,
+    loginHeaders: d.loginHeaders ?? cfg.loginHeaders,
+    loginBodyTemplate: d.loginBodyTemplate ?? cfg.loginBodyTemplate,
+    loginTokenUse: d.loginTokenUse ?? cfg.loginTokenUse,
+  };
 }

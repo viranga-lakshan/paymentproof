@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { performSessionLogin, refreshSessionLoginCredentials } from '../src/modules/deep-scan-requests/session-login';
 import type { ApiAuthzStoredConfig } from '../src/modules/deep-scan-requests/website-config';
+import { buildAuthHeadersForIdentity } from '../src/modules/deep-scan-requests/production-safety-guard';
 import { startLabSite } from './helpers';
 
 function baseConfig(overrides: Partial<ApiAuthzStoredConfig> = {}): ApiAuthzStoredConfig {
@@ -215,6 +216,40 @@ describe('generic session-login auto sign-in (works for any site, not just one h
       expect(refreshed.config.otherTenantBearerToken).toBe('token-for-other');
       expect(refreshed.accountA?.success).toBe(true);
       expect(refreshed.accountB?.success).toBe(true);
+    } finally {
+      await site.close();
+    }
+  });
+  it('replays a discovered login body template with custom headers and nested fields, and uses the token as a Bearer header', async () => {
+    let seen: { target?: string; body?: Record<string, any> } = {};
+    const site = await startLabSite((req, res) => {
+      if (req.url === '/' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (c) => (raw += c));
+        req.on('end', () => {
+          seen = { target: String(req.headers['x-amz-target']), body: JSON.parse(raw) };
+          res.writeHead(200, { 'content-type': 'application/x-amz-json-1.1' }).end(JSON.stringify({ AuthenticationResult: { AccessToken: 'access-token-aaaaaaaaaaaa', IdToken: 'id-token-bbbbbbbbbbbbbbbb' } }));
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    try {
+      const authConfig = baseConfig({
+        loginPath: '/',
+        loginHeaders: { 'content-type': 'application/x-amz-json-1.1', 'x-amz-target': 'Svc.InitiateAuth' },
+        loginBodyTemplate: JSON.stringify({ AuthFlow: 'USER_PASSWORD_AUTH', AuthParameters: { USERNAME: '{{email}}', PASSWORD: '{{password}}' }, ClientId: 'abc123' }),
+        loginTokenJsonPath: 'AuthenticationResult.IdToken',
+        loginTokenUse: 'bearer',
+      });
+      const result = await performSessionLogin({ baseUrl: site.url, approvedScope: ['127.0.0.1'], email: 'tester@example.test', password: 'p"w\\d!', authConfig });
+      expect(result.success).toBe(true);
+      expect(result.token).toBe('id-token-bbbbbbbbbbbbbbbb');
+      expect(seen.target).toBe('Svc.InitiateAuth');
+      expect(seen.body?.AuthParameters).toEqual({ USERNAME: 'tester@example.test', PASSWORD: 'p"w\\d!' });
+      expect(seen.body?.ClientId).toBe('abc123');
+      expect(buildAuthHeadersForIdentity({ ...authConfig, ownerBearerToken: result.token }, 'A').authorization).toBe('Bearer id-token-bbbbbbbbbbbbbbbb');
+      expect(buildAuthHeadersForIdentity({ ...authConfig, loginTokenUse: undefined, ownerBearerToken: result.token }, 'A').cookie).toBe('session=id-token-bbbbbbbbbbbbbbbb');
     } finally {
       await site.close();
     }

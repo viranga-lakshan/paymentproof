@@ -253,7 +253,7 @@ export function buildAuthHeadersForIdentity(
 
   if (!token) return baseCustom;
 
-  if (cfg.authType === 'COOKIE' || cfg.authType === 'SESSION_LOGIN') {
+  if (cfg.authType === 'COOKIE' || (cfg.authType === 'SESSION_LOGIN' && cfg.loginTokenUse !== 'bearer')) {
     const cookieVal = token.includes('=') ? token : `session=${token}`;
     return { ...baseCustom, cookie: cookieVal };
   }

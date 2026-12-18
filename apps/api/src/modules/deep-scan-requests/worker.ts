@@ -20,7 +20,7 @@ import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
 import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
-import { refreshSessionLoginCredentials } from './session-login';
+import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
 type ModuleExecutionStatus = {
   module: string;
@@ -143,6 +143,14 @@ export function startDeepScanWorker(): () => Promise<void> {
         // assumed by this code.
         if (decryptedApiConfig) {
           try {
+            const shaped = await ensureLoginShape({ baseUrl: request.websiteUrl, approvedScope, authConfig: decryptedApiConfig });
+            if (shaped.changed) {
+              decryptedApiConfig = shaped.config;
+              await prisma.websiteSecurityConfig.update({
+                where: { requestId: job.requestId },
+                data: { apiAuthzConfigEnc: encryptApiAuthzConfig(job.requestId, shaped.config) },
+              });
+            }
             const refreshed = await refreshSessionLoginCredentials({
               baseUrl: request.websiteUrl,
               approvedScope,

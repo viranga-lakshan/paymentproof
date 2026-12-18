@@ -21,6 +21,8 @@ const csp = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Browser-driven login discovery can take longer than the default 30s proxy limit.
+  experimental: { proxyTimeout: 120_000 },
   reactStrictMode: true,
   output: 'standalone',
   outputFileTracingRoot: path.resolve(process.cwd(), '../..'),

@@ -16,7 +16,7 @@ import { publicScanLimiter } from '../../middleware/rate-limit';
 import { PublicScanError, runPublicScan } from '../public-scan/engine';
 import { renderAssessmentPdf } from './pdf-report';
 import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
-import { refreshSessionLoginCredentials } from './session-login';
+import { applyLoginDiscovery, ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 import { discoverLoginFlow } from './login-flow-discovery';
 import { isLabHostAllowed } from '../../lib/network';
 import { runDatabaseMetadataReview } from './database-metadata';
@@ -1037,7 +1037,7 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
   const otherTenantBearerToken = input.otherTenantBearerToken || prev?.otherTenantBearerToken;
   const loginPath = input.loginPath || prev?.loginPath;
   const hasBasicA = input.authType === 'BASIC' && Boolean((input.accountAEmail || prev?.accountAEmail) && (input.accountAPassword || prev?.accountAPassword));
-  const hasSessionLoginA = input.authType === 'SESSION_LOGIN' && Boolean(loginPath && (input.accountAEmail || prev?.accountAEmail) && (input.accountAPassword || prev?.accountAPassword));
+  const hasSessionLoginA = input.authType === 'SESSION_LOGIN' && Boolean((input.accountAEmail || prev?.accountAEmail) && (input.accountAPassword || prev?.accountAPassword));
   if (!ownerBearerToken && !hasBasicA && !hasSessionLoginA) {
     throw unprocessable(
       'CREDENTIALS_REQUIRED',
@@ -1063,6 +1063,9 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     loginExtraFields: input.loginExtraFields || prev?.loginExtraFields,
     loginTokenJsonPath: input.loginTokenJsonPath || prev?.loginTokenJsonPath,
     loginTokenHeaderName: input.loginTokenHeaderName || prev?.loginTokenHeaderName,
+    loginHeaders: prev?.loginHeaders,
+    loginBodyTemplate: prev?.loginBodyTemplate,
+    loginTokenUse: prev?.loginTokenUse,
   });
   const updated = await prisma.websiteSecurityConfig.update({
     where: { requestId: found.id },
@@ -1107,6 +1110,13 @@ deepScanRequestsRouter.post('/admin/:id/discover-login', requireAuth(), requireP
     loginPageHint: input.loginPageHint || undefined,
   });
 
+  if (discovery.success && prev && prev.authType === 'SESSION_LOGIN') {
+    await prisma.websiteSecurityConfig.update({
+      where: { requestId: found.id },
+      data: { apiAuthzConfigEnc: encryptApiAuthzConfig(found.id, applyLoginDiscovery(prev, discovery)) },
+    });
+  }
+
   await audit(req, {
     action: 'deepscan.admin_login_discovery',
     entityType: 'DeepScanRequest',
@@ -1132,6 +1142,13 @@ deepScanRequestsRouter.post('/admin/:id/verify-credentials', requireAuth(), requ
   // Auto sign-in: for SESSION_LOGIN sites, log in as each configured test
   // account and use the fresh token instead of a manually pasted one.
   let autoLogin: { accountA?: { success: boolean; error?: string }; accountB?: { success: boolean; error?: string } } | undefined;
+  const shaped = await ensureLoginShape({ baseUrl: found.websiteUrl, approvedScope, authConfig: apiCfg, allowPrivateNetworks: isLabHostAllowed(found.websiteHost) });
+  if (shaped.changed) {
+    apiCfg = shaped.config;
+    await prisma.websiteSecurityConfig.update({ where: { requestId: found.id }, data: { apiAuthzConfigEnc: encryptApiAuthzConfig(found.id, apiCfg) } });
+  } else if (shaped.discovery && !shaped.discovery.success) {
+    autoLogin = { accountA: { success: false, error: `Could not learn the login flow automatically: ${shaped.discovery.error ?? 'unknown error'}` } };
+  }
   const refreshed = await refreshSessionLoginCredentials({ baseUrl: found.websiteUrl, approvedScope, authConfig: apiCfg });
   if (refreshed.accountA || refreshed.accountB) {
     autoLogin = {

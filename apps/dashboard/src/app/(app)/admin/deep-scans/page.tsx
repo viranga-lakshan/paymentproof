@@ -412,7 +412,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
         org: false,
         body: { email: accountAEmail.trim() || undefined, password: accountAPassword || undefined },
       }),
-    onSuccess: (res) => {
+    onSuccess: async (res) => {
       const d = res.discovery;
       if (!d.success) {
         setFeedback(`Login discovery failed: ${d.error ?? 'unknown error'}${d.triedPages?.length ? ` (tried: ${d.triedPages.join(', ')})` : ''}`);
@@ -424,8 +424,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
       if (d.loginTokenJsonPath) setLoginTokenJsonPath(d.loginTokenJsonPath);
       if (d.loginTokenHeaderName) setLoginTokenHeaderName(d.loginTokenHeaderName);
       setFeedback(
-        `Discovered the login flow (${d.loginPath}). Review the fields below, then click "Update encrypted API credentials" to save.${d.cookieBased ? ' Token appears to be a session cookie.' : ''}`,
+        `Discovered and saved the login flow (${d.loginPath}). Click "Test saved credentials" now.${d.cookieBased ? ' Token appears to be a session cookie.' : ''}`,
       );
+      await onUpdated();
     },
     onError: (err) => setFeedback(err instanceof Error ? err.message : 'Failed to discover the login flow'),
   });
@@ -657,7 +658,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           {authType === 'SESSION_LOGIN' && (
             <div className="space-y-2 rounded-md border border-border/70 bg-card/40 p-2.5">
               <p className="text-[11px] text-muted">
-                Describe this site&apos;s own login API once; a fresh token is then fetched automatically for every test or scan instead of being pasted in by hand.{cfg?.apiAuthz.ownerTokenMask ? ` Last token: ${cfg.apiAuthz.ownerTokenMask}.` : ''} The grey text in each box below is only an example — type the real value, it is not filled in for you.
+                Just enter the test account email and password above — the tool learns this site&apos;s login by itself (the first time you test or scan) and then fetches a fresh token automatically every time. The boxes below are filled in automatically; you normally never type in them.{cfg?.apiAuthz.ownerTokenMask ? ` Last token: ${cfg.apiAuthz.ownerTokenMask}.` : ''} The grey text in each box below is only an example — type the real value, it is not filled in for you.
               </p>
               <Button
                 size="sm"
@@ -668,6 +669,22 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
               >
                 Discover login automatically (uses the browser to log in as Test account A and read off the API shape)
               </Button>
+              {discoverLogin.isPending && <p className="text-[11px] text-muted">Logging in through the browser and reading off the API shape — this can take up to 20-30 seconds…</p>}
+              {discoverLogin.isSuccess && !discoverLogin.data.discovery.success && (
+                <p className="text-[11px] text-danger">
+                  Login discovery failed: {discoverLogin.data.discovery.error ?? 'unknown error'}
+                  {discoverLogin.data.discovery.triedPages?.length ? ` (tried: ${discoverLogin.data.discovery.triedPages.join(', ')})` : ''}
+                </p>
+              )}
+              {discoverLogin.isSuccess && discoverLogin.data.discovery.success && (
+                <p className="text-[11px] text-ok">
+                  Discovered the login flow ({discoverLogin.data.discovery.loginPath}). The login flow was saved automatically — click &quot;Test saved credentials&quot; now.
+                  {discoverLogin.data.discovery.cookieBased ? ' Token appears to be a session cookie.' : ''}
+                </p>
+              )}
+              {discoverLogin.isError && (
+                <p className="text-[11px] text-danger">{discoverLogin.error instanceof Error ? discoverLogin.error.message : 'Failed to discover the login flow'}</p>
+              )}
               <div className="grid gap-2 md:grid-cols-2">
                 <Field id={`${item.id}-login-path`} label="Login endpoint (POST path)"><Input placeholder="/api/auth/login" value={loginPath} onChange={(e) => setLoginPath(e.target.value)} /></Field>
                 <Field id={`${item.id}-login-email-field`} label="Email field name in login request body"><Input placeholder="email" value={loginEmailField} onChange={(e) => setLoginEmailField(e.target.value)} /></Field>

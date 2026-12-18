@@ -26,6 +26,11 @@ export type ApiAuthzStoredConfig = {
   loginExtraFields?: Record<string, string>;
   loginTokenJsonPath?: string;
   loginTokenHeaderName?: string;
+  /** Discovered request shape for logins that need a non-trivial body/headers (e.g. a hosted identity provider). */
+  loginHeaders?: Record<string, string>;
+  loginBodyTemplate?: string;
+  /** How the obtained token is replayed: as an Authorization: Bearer header instead of a session cookie. */
+  loginTokenUse?: 'bearer';
 };
 
 export type DbMetadataStoredConfig = {
@@ -104,6 +109,8 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
         loginExtraFields: dec.loginExtraFields ?? {},
         loginTokenJsonPath: dec.loginTokenJsonPath ?? null,
         loginTokenHeaderName: dec.loginTokenHeaderName ?? null,
+        loginTokenUse: dec.loginTokenUse ?? null,
+        loginShapeDiscovered: Boolean(dec.loginBodyTemplate),
       };
     } catch {
       apiMasked = { configured: false, error: 'Stored credential envelope could not be read' };
