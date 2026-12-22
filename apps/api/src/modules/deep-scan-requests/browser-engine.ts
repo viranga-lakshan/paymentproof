@@ -4,13 +4,15 @@ import net from 'node:net';
 import { chromium, type Browser, type BrowserContext, type Route } from 'playwright';
 import {
   buildAuthHeadersForIdentity,
+  captureSanitizedBody,
   classifyProductionRequest,
   ProductionCircuitBreaker,
   redactSensitiveText,
+  type SanitizedBodyCapture,
 } from './production-safety-guard';
 import type { ApiAuthzStoredConfig } from './website-config';
 
-function isHostInApprovedScope(hostname: string, approvedScope: string[]): boolean {
+export function isHostInApprovedScope(hostname: string, approvedScope: string[]): boolean {
   const host = hostname.toLowerCase();
   return approvedScope.some((pattern) => {
     const p = pattern.trim().toLowerCase();
@@ -35,6 +37,12 @@ export interface SanitizedHarEntry {
   responseExcerpt: string;
   blockedByGuard?: boolean;
   blockReason?: string;
+  sanitizedRequestBody?: string;
+  sanitizedResponseBody?: string;
+  requestBodyCaptured: boolean;
+  responseBodyCaptured: boolean;
+  bodyTruncated: boolean;
+  redactionApplied: boolean;
 }
 
 export interface BrowserPageSummary {
@@ -77,7 +85,7 @@ const PROVIDER_PATTERNS: Array<{ name: string; pattern: RegExp }> = [
   { name: 'Razorpay', pattern: /checkout\.razorpay\.com|Razorpay/i },
 ];
 
-const CAPTCHA_OR_MFA_RE = /(g-recaptcha|hcaptcha|cf-turnstile|verify you are human|captcha|two-factor|one-time password|enter.*otp|authenticator app)/i;
+export const CAPTCHA_OR_MFA_RE = /(g-recaptcha|hcaptcha|cf-turnstile|verify you are human|captcha|two-factor|one-time password|enter.*otp|authenticator app)/i;
 const SENSITIVE_STORAGE_KEY_RE = /(token|jwt|auth|session|secret|api_?key|password|card|cvv)/i;
 
 function isPrivateIp(ip: string): boolean {
@@ -109,7 +117,7 @@ function sanitizeHeaderMap(headers: Record<string, string>): Record<string, stri
   return out;
 }
 
-async function isDestinationAllowed(
+export async function isDestinationAllowed(
   urlStr: string,
   approvedScope: string[],
   allowPrivateNetworks: boolean,
@@ -154,6 +162,8 @@ export async function runAutomatedBrowserAssessment(input: {
   authConfig?: ApiAuthzStoredConfig | null;
   maxPages?: number;
   timeoutMs?: number;
+  /** Only run the DOM-XSS probe pass when the DOM_XSS_BROWSER tag is approved. */
+  domXssProbe?: boolean;
 }): Promise<BrowserAssessmentResult> {
   const base = new URL(input.targetUrl);
   const allowPrivate = Boolean(input.allowPrivateNetworks);
@@ -194,6 +204,65 @@ export async function runAutomatedBrowserAssessment(input: {
     context.setDefaultTimeout(6_000);
     context.setDefaultNavigationTimeout(10_000);
 
+    // DOM-based XSS taint instrumentation: install sink hooks before any page
+    // script runs. When a benign canary (placed in the URL hash during the probe
+    // pass) flows into a dangerous HTML/script sink, we record a CONFIRMED
+    // DOM-XSS data flow — observed, not inferred from source grep.
+    const xssMarker = `ppxss${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    await context.addInitScript((marker: string) => {
+      const w = globalThis as unknown as {
+        __PP_XSS_MARKER__?: string;
+        __PP_XSS_HITS__?: Array<{ sink: string; fromLocation: boolean }>;
+        eval: (code: string) => unknown;
+        document: Record<string, unknown> & { write?: (s: string) => void; writeln?: (s: string) => void };
+        location: { hash: string; search: string };
+        Element?: { prototype: object };
+      };
+      w.__PP_XSS_MARKER__ = marker;
+      w.__PP_XSS_HITS__ = [];
+      const record = (sink: string, value: unknown) => {
+        try {
+          if (typeof value === 'string' && value.indexOf(marker) !== -1) {
+            const loc = String(w.location.hash) + String(w.location.search);
+            w.__PP_XSS_HITS__!.push({ sink, fromLocation: loc.indexOf(marker) !== -1 });
+          }
+        } catch { /* ignore */ }
+      };
+      try {
+        const doc = w.document;
+        const origWrite = typeof doc.write === 'function' ? doc.write.bind(doc) : null;
+        if (origWrite) doc.write = (s: string) => { record('document.write', s); return origWrite(s); };
+        const origWriteln = typeof doc.writeln === 'function' ? doc.writeln.bind(doc) : null;
+        if (origWriteln) doc.writeln = (s: string) => { record('document.writeln', s); return origWriteln(s); };
+      } catch { /* ignore */ }
+      try {
+        const proto = (w.Element as { prototype: object }).prototype;
+        for (const prop of ['innerHTML', 'outerHTML']) {
+          const desc = Object.getOwnPropertyDescriptor(proto, prop);
+          if (desc && typeof desc.set === 'function') {
+            const origSet = desc.set;
+            Object.defineProperty(proto, prop, {
+              configurable: true,
+              get: desc.get,
+              set(value: unknown) { record(prop, value); return origSet.call(this, value); },
+            });
+          }
+        }
+        const insertDesc = Object.getOwnPropertyDescriptor(proto, 'insertAdjacentHTML');
+        if (insertDesc && typeof insertDesc.value === 'function') {
+          const orig = insertDesc.value as (pos: string, html: string) => void;
+          Object.defineProperty(proto, 'insertAdjacentHTML', {
+            configurable: true,
+            value(this: object, pos: string, html: string) { record('insertAdjacentHTML', html); return orig.call(this, pos, html); },
+          });
+        }
+      } catch { /* ignore */ }
+      try {
+        const origEval = w.eval.bind(w);
+        w.eval = (code: string) => { record('eval', code); return origEval(code); };
+      } catch { /* ignore */ }
+    }, xssMarker);
+
     // Inject cookie or same-origin auth headers when provided
     const sameOriginHeaders = input.authConfig ? buildAuthHeadersForIdentity(input.authConfig, 'A') : {};
     if (input.authConfig && sameOriginHeaders.cookie) {
@@ -219,6 +288,7 @@ export async function runAutomatedBrowserAssessment(input: {
     }
 
     const reqStarts = new Map<string, number>();
+    const reqBodies = new Map<string, SanitizedBodyCapture>();
 
     await context.route('**/*', async (route: Route) => {
       const req = route.request();
@@ -272,6 +342,11 @@ export async function runAutomatedBrowserAssessment(input: {
             responseExcerpt: '',
             blockedByGuard: true,
             blockReason: destCheck.reason,
+            // Out-of-scope / third-party traffic is never captured, even when blocked.
+            requestBodyCaptured: false,
+            responseBodyCaptured: false,
+            bodyTruncated: false,
+            redactionApplied: false,
           });
         }
         await route.abort('blockedbyclient');
@@ -301,6 +376,11 @@ export async function runAutomatedBrowserAssessment(input: {
         if (!safety.allowed && !(resourceType === 'script' || resourceType === 'stylesheet' || resourceType === 'image' || resourceType === 'font')) {
           blockedRequestsCount += 1;
           if (sanitizedHar.length < 60) {
+            // Capture the attempted (never-sent) request body for in-scope mutations
+            // the guard blocked (e.g. a cart/checkout/price update) — this still gives
+            // useful evidence of client-submitted price/quantity fields without ever
+            // sending the request to the server.
+            const blockedBodyCapture = captureSanitizedBody(req.postData(), String(req.headers()['content-type'] ?? ''));
             sanitizedHar.push({
               url: redactSensitiveText(parsed.pathname + parsed.search).slice(0, 200),
               method,
@@ -312,6 +392,11 @@ export async function runAutomatedBrowserAssessment(input: {
               responseExcerpt: '',
               blockedByGuard: true,
               blockReason: safety.reason,
+              sanitizedRequestBody: blockedBodyCapture.sanitizedBody,
+              requestBodyCaptured: blockedBodyCapture.captured,
+              responseBodyCaptured: false,
+              bodyTruncated: blockedBodyCapture.truncated,
+              redactionApplied: blockedBodyCapture.redactionApplied,
             });
           }
           await route.abort('blockedbyclient');
@@ -320,6 +405,7 @@ export async function runAutomatedBrowserAssessment(input: {
       }
 
       reqStarts.set(urlStr, Date.now());
+      reqBodies.set(urlStr, captureSanitizedBody(req.postData(), String(req.headers()['content-type'] ?? '')));
       const headers = { ...req.headers() };
       if (parsed.origin === base.origin && !headers.authorization && sameOriginHeaders.authorization) {
         headers.authorization = sameOriginHeaders.authorization;
@@ -352,11 +438,19 @@ export async function runAutomatedBrowserAssessment(input: {
 
         if (sanitizedHar.length < 60 && (resourceType === 'document' || resourceType === 'xhr' || resourceType === 'fetch')) {
           let excerpt = '';
+          let responseBodyCapture: SanitizedBodyCapture = { captured: false, truncated: false, redactionApplied: false };
           if (ct.includes('json') || ct.includes('text')) {
             const rawText = await response.text().catch(() => '');
             excerpt = redactSensitiveText(rawText.slice(0, 400));
+            // Only same-origin/in-scope API-shaped responses get full structured
+            // body capture; third-party responses never reach this branch since
+            // they are not routed through discoveredApis/same-origin above.
+            if (parsed.origin === base.origin) {
+              responseBodyCapture = captureSanitizedBody(rawText, ct);
+            }
           }
           const start = reqStarts.get(urlStr) ?? Date.now();
+          const requestBodyCapture = reqBodies.get(urlStr);
           sanitizedHar.push({
             url: redactSensitiveText(parsed.pathname + parsed.search).slice(0, 200),
             method: req.method(),
@@ -367,6 +461,12 @@ export async function runAutomatedBrowserAssessment(input: {
             sanitizedRequestHeaders: sanitizeHeaderMap(req.headers()),
             sanitizedResponseHeaders: sanitizeHeaderMap(response.headers()),
             responseExcerpt: excerpt,
+            sanitizedRequestBody: requestBodyCapture?.sanitizedBody,
+            sanitizedResponseBody: responseBodyCapture.sanitizedBody,
+            requestBodyCaptured: Boolean(requestBodyCapture?.captured),
+            responseBodyCaptured: responseBodyCapture.captured,
+            bodyTruncated: Boolean(requestBodyCapture?.truncated) || responseBodyCapture.truncated,
+            redactionApplied: Boolean(requestBodyCapture?.redactionApplied) || responseBodyCapture.redactionApplied,
           });
         }
       } catch { /* ignore response inspection errors */ }
@@ -497,6 +597,34 @@ export async function runAutomatedBrowserAssessment(input: {
       }
     }
 
+    // DOM-based XSS probe pass: re-visit a bounded set of same-origin pages with
+    // a benign canary in the URL hash (never sent to the server) and read the
+    // instrumented sink hits. A hit whose value came from location is a CONFIRMED
+    // DOM-XSS data flow from the URL into a dangerous sink.
+    const domXssSinks = new Set<string>();
+    for (const visitedPage of input.domXssProbe === false ? [] : pagesVisited.slice(0, 5)) {
+      if (Date.now() >= deadline || breaker.isTripped()) break;
+      let probeUrl: string;
+      try {
+        probeUrl = new URL(visitedPage.url, base).toString().split('#')[0] + '#' + xssMarker;
+      } catch {
+        continue;
+      }
+      try {
+        // Hop through about:blank so navigating to the same path with only a new
+        // hash still triggers a full document load (and re-runs page scripts).
+        await page.goto('about:blank').catch(() => undefined);
+        await page.goto(probeUrl, { waitUntil: 'domcontentloaded' });
+        await page.waitForTimeout(200);
+        const hits = await page
+          .evaluate(() => (globalThis as unknown as { __PP_XSS_HITS__?: Array<{ sink: string; fromLocation: boolean }> }).__PP_XSS_HITS__ ?? [])
+          .catch(() => [] as Array<{ sink: string; fromLocation: boolean }>);
+        for (const hit of hits) {
+          if (hit.fromLocation) domXssSinks.add(`${visitedPage.url} -> ${hit.sink}`);
+        }
+      } catch { /* probe is best-effort */ }
+    }
+
     const rawCookies = await context.cookies().catch(() => []);
     const cookiesObserved = rawCookies.map((c) => ({
       name: c.name,
@@ -504,6 +632,25 @@ export async function runAutomatedBrowserAssessment(input: {
       httpOnly: Boolean(c.httpOnly),
       sameSite: String(c.sameSite ?? 'Lax'),
     }));
+
+    if (domXssSinks.size > 0) {
+      findings.push({
+        id: randomUUID(),
+        code: 'DOM_XSS_SINK_CONFIRMED',
+        title: 'DOM-based XSS: URL-controlled data flows into a dangerous sink',
+        severity: 'HIGH',
+        confidence: 'HIGH',
+        classification: 'CONFIRMED',
+        verificationStatus: 'CONFIRMED',
+        endpoint: [...domXssSinks][0]!.split(' -> ')[0],
+        method: 'GET',
+        description: `A benign canary placed in the page URL fragment reached ${domXssSinks.size} dangerous DOM sink(s) (${[...domXssSinks].slice(0, 5).join('; ')}). This confirms attacker-controllable URL data flows into an HTML/script sink, i.e. an exploitable DOM-based XSS path.`,
+        technicalImpact: 'An attacker can craft a URL that executes arbitrary script in a victim’s browser, stealing sessions/tokens or acting as the victim.',
+        reproduction: 'Load the affected page with a script payload in the URL fragment/query and observe it reaching the sink and executing.',
+        recommendation: 'Never pass URL-derived data to innerHTML/outerHTML/document.write/insertAdjacentHTML/eval. Use safe DOM APIs (textContent, setAttribute), context-encode, and apply a strict CSP.',
+        evidence: { sinks: [...domXssSinks].slice(0, 10) },
+      });
+    }
 
     if (sensitiveStorageKeys.size > 0) {
       findings.push({

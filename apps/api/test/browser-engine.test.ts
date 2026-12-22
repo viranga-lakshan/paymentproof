@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runAutomatedBrowserAssessment } from '../src/modules/deep-scan-requests/browser-engine';
-import { renderAssessmentPdf } from '../src/modules/deep-scan-requests/pdf-report';
+import { buildReportHtml } from '../src/modules/deep-scan-requests/pdf-report';
 import type { ApiAuthzStoredConfig } from '../src/modules/deep-scan-requests/website-config';
 import { startLabSite } from './helpers';
 
@@ -74,7 +74,7 @@ describe('automated Playwright browser assessment engine', () => {
       const harText = JSON.stringify(res.sanitizedHar);
       expect(harText.includes('browserSecretSig')).toBe(false);
 
-      const pdf = renderAssessmentPdf({
+      const html = buildReportHtml({
         title: 'Browser Assessment PDF Test',
         generatedAt: new Date(),
         requestId: 'req-b1',
@@ -99,11 +99,10 @@ describe('automated Playwright browser assessment engine', () => {
         },
         findings: res.findings,
       });
-      const pdfText = pdf.bytes.toString('ascii');
-      expect(pdfText.includes('BROWSER & NETWORK ASSESSMENT')).toBe(true);
-      expect(pdfText.includes('/api/catalog')).toBe(true);
-      expect(pdfText.includes('Cleanup: VERIFIED')).toBe(true);
-      expect(pdfText.includes('browserSecretSig')).toBe(false);
+      expect(html.includes('Browser &amp; Network Assessment')).toBe(true);
+      expect(html.includes('/api/catalog')).toBe(true);
+      expect(html.includes('Cleanup Verified')).toBe(true);
+      expect(html.includes('browserSecretSig')).toBe(false);
     } finally {
       await site.close();
     }
@@ -140,6 +139,136 @@ describe('automated Playwright browser assessment engine', () => {
       expect(res.authStatus).toBe('MANUAL_INTERVENTION_REQUIRED');
       expect(res.status).toBe('PARTIALLY_COMPLETED');
       expect(res.cleanupCompleted).toBe(true);
+    } finally {
+      await site.close();
+    }
+  }, 25_000);
+
+  it('captures sanitized request/response bodies for in-scope cart/checkout traffic, redacts them, and never captures third-party bodies', async () => {
+    let checkoutHits = 0;
+    const site = await startLabSite((req, res) => {
+      const url = req.url ?? '/';
+      if (url === '/api/cart') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({ items: [{ sku: 'a', unitPrice: 10, quantity: 2 }], subtotal: 20, currency: 'USD' }),
+        );
+        return;
+      }
+      if (url.startsWith('/api/checkout')) {
+        checkoutHits += 1;
+        res.writeHead(500).end('Blocked checkout should never reach server');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' }).end(`
+        <html>
+          <head><title>Synthetic Shop</title></head>
+          <body>
+            <script>
+              fetch('/api/cart');
+              fetch('/api/checkout', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ unitPrice: 1, quantity: 1, cardNumber: '4111111111111111', cvv: '123' }),
+              }).catch(() => {});
+            </script>
+          </body>
+        </html>
+      `);
+    });
+
+    try {
+      const res = await runAutomatedBrowserAssessment({
+        targetUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        allowPrivateNetworks: true,
+        maxPages: 1,
+        timeoutMs: 15_000,
+      });
+
+      expect(checkoutHits).toBe(0);
+      expect(res.cleanupCompleted).toBe(true);
+
+      const cartEntry = res.sanitizedHar.find((h) => h.url.includes('/api/cart') && !h.blockedByGuard);
+      expect(cartEntry).toBeDefined();
+      expect(cartEntry!.responseBodyCaptured).toBe(true);
+      expect(cartEntry!.sanitizedResponseBody).toContain('"unitPrice":10');
+      expect(cartEntry!.redactionApplied).toBe(true);
+
+      const checkoutEntry = res.sanitizedHar.find((h) => h.url.includes('/api/checkout') && h.blockedByGuard);
+      expect(checkoutEntry).toBeDefined();
+      expect(checkoutEntry!.requestBodyCaptured).toBe(true);
+      expect(checkoutEntry!.sanitizedRequestBody).toContain('"unitPrice":1');
+      expect(checkoutEntry!.sanitizedRequestBody).not.toContain('4111111111111111');
+      expect(checkoutEntry!.sanitizedRequestBody).not.toContain('"cvv":"123"');
+
+      const harText = JSON.stringify(res.sanitizedHar);
+      expect(harText).not.toContain('4111111111111111');
+      expect(harText).not.toContain('"cvv":"123"');
+    } finally {
+      await site.close();
+    }
+  }, 25_000);
+
+  it('confirms a DOM-based XSS data flow when URL-fragment data reaches innerHTML', async () => {
+    const site = await startLabSite((_req, res) => {
+      // Deliberately vulnerable: reflects location.hash into innerHTML on load.
+      res.writeHead(200, { 'content-type': 'text/html' }).end(`
+        <html>
+          <head><title>DOM XSS Lab</title></head>
+          <body>
+            <div id="out"></div>
+            <script>
+              var frag = decodeURIComponent(location.hash.slice(1));
+              document.getElementById('out').innerHTML = 'Hello ' + frag;
+            </script>
+          </body>
+        </html>
+      `);
+    });
+
+    try {
+      const res = await runAutomatedBrowserAssessment({
+        targetUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        allowPrivateNetworks: true,
+        maxPages: 1,
+        timeoutMs: 15_000,
+      });
+
+      const domXss = res.findings.find((f) => f.code === 'DOM_XSS_SINK_CONFIRMED');
+      expect(domXss).toBeDefined();
+      expect(domXss!.classification).toBe('CONFIRMED');
+      expect(String((domXss!.evidence as { sinks?: string[] }).sinks?.join(' '))).toContain('innerHTML');
+    } finally {
+      await site.close();
+    }
+  }, 25_000);
+
+  it('does not report DOM XSS on a page that safely uses textContent', async () => {
+    const site = await startLabSite((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' }).end(`
+        <html>
+          <head><title>Safe Lab</title></head>
+          <body>
+            <div id="out"></div>
+            <script>
+              var frag = decodeURIComponent(location.hash.slice(1));
+              document.getElementById('out').textContent = 'Hello ' + frag;
+            </script>
+          </body>
+        </html>
+      `);
+    });
+
+    try {
+      const res = await runAutomatedBrowserAssessment({
+        targetUrl: site.url,
+        approvedScope: ['127.0.0.1'],
+        allowPrivateNetworks: true,
+        maxPages: 1,
+        timeoutMs: 15_000,
+      });
+      expect(res.findings.some((f) => f.code === 'DOM_XSS_SINK_CONFIRMED')).toBe(false);
     } finally {
       await site.close();
     }

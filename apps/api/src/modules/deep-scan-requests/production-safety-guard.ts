@@ -5,7 +5,16 @@ export type ProductionRequestClassification =
   | 'SAFE_READ'
   | 'REVIEW_REQUIRED'
   | 'BLOCKED_IN_PRODUCTION'
-  | 'UNKNOWN';
+  | 'UNKNOWN'
+  // A real state-changing request, sent only when every one of the following
+  // hold: the website's admin-reviewed authorization explicitly enabled the
+  // dedicated PAYMENT_ACTIVE_TAMPERING module (same approval workflow as every
+  // other module: documents received, manually reviewed, MFA-protected admin
+  // action), AND a human operator separately ticked a one-off confirmation
+  // that this specific website is a non-production environment where the
+  // owner authorized tampering requests. It is never implied by any other
+  // flag or environment heuristic.
+  | 'AUTHORIZED_ACTIVE_MUTATION';
 
 export interface SafetyDecision {
   classification: ProductionRequestClassification;
@@ -23,8 +32,15 @@ const BLOCKED_PATH_OR_QUERY =
 const REVIEW_PATH_OR_QUERY =
   /\/(cart|basket|bag|order|orders|billing|invoice|invoices|subscription|account|profile|session|token)\b/i;
 
+/** Narrower than BLOCKED_PATH_OR_QUERY: keywords that must never be reachable through the login-POST exemption. */
+const PAYMENT_OR_STATE_KEYWORDS =
+  /\/(checkout|pay|payment|charge|capture|refund|cancel|void|settle|confirm|webhook|ipn|place-order|complete-order|process-payment)\b/i;
+
 const READ_ONLY_INDICATORS =
   /\/(health|status|version|openapi|swagger|api-docs|robots\.txt|sitemap\.xml|products?|catalog|categories|items?|search|graphql|me|profile|account|orders?|payments?|invoices?|cart)\b/i;
+
+/** The only paths an authorized active-tampering probe may ever mutate: pre-checkout cart/basket state. */
+const ACTIVE_TAMPERING_ALLOWED_PATH_RE = /\/(cart|basket|bag)s?(\/|\?|$)/i;
 
 /**
  * Classifies an HTTP request before it is sent to a live production target.
@@ -57,11 +73,59 @@ export function classifyProductionRequest(
   const isGraphqlPath = /\/graphql\b/i.test(pathname);
 
   if (MUTATING_METHODS.has(upperMethod)) {
+    if (upperMethod === 'POST' && options.purpose === 'test_account_login') {
+      if (PAYMENT_OR_STATE_KEYWORDS.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Configured login path overlaps payment/order/state-changing keywords; refusing to treat it as a login endpoint.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'SAFE_READ',
+        allowed: true,
+        reason: 'Authorized test-account login (admin-configured path, operator-supplied test credentials) to obtain a fresh session token for read-only checks.',
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
     if (upperMethod === 'POST' && options.allowReadOnlyGraphqlPost && isGraphqlPath) {
       return {
         classification: 'SAFE_READ',
         allowed: true,
         reason: 'Bounded read-only GraphQL introspection/query check.',
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
+    if (upperMethod === 'POST' && options.purpose === 'authorized_staging_cart_tampering') {
+      // Hard floor, independent of any caller-supplied authorization: never
+      // treated as allowed if the path touches checkout/payment/webhook/order
+      // finalization keywords, however this request was authorized upstream.
+      if (PAYMENT_OR_STATE_KEYWORDS.test(combined) || BLOCKED_PATH_OR_QUERY.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Active tampering is never permitted against checkout, payment, webhook, refund or order-finalization endpoints, regardless of authorization.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      if (!ACTIVE_TAMPERING_ALLOWED_PATH_RE.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Active tampering probes are restricted to pre-checkout cart/basket endpoints only.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'AUTHORIZED_ACTIVE_MUTATION',
+        allowed: true,
+        reason: 'Admin-approved PAYMENT_ACTIVE_TAMPERING module with explicit per-website non-production authorization; restricted to a pre-checkout cart/basket endpoint.',
         endpoint: pathname,
         method: upperMethod,
       };
@@ -231,7 +295,7 @@ export function buildAuthHeadersForIdentity(
 
   if (!token) return baseCustom;
 
-  if (cfg.authType === 'COOKIE' || cfg.authType === 'SESSION_LOGIN') {
+  if (cfg.authType === 'COOKIE' || (cfg.authType === 'SESSION_LOGIN' && cfg.loginTokenUse !== 'bearer')) {
     const cookieVal = token.includes('=') ? token : `session=${token}`;
     return { ...baseCustom, cookie: cookieVal };
   }
@@ -262,9 +326,149 @@ export function redactSensitiveText(input: string): string {
     .replace(/((?:cookie|set-cookie|authorization|x-api-key|api[_-]?key|csrf[_-]?token|password|secret)\s*[:=]\s*)([^\s;,\r\n"']+)/gi, '$1[REDACTED]')
     .replace(/\b(sk_live|pk_live|rk_live|sk_test|whsec|ghp|AKIA)[A-Za-z0-9_]{8,}\b/g, '$1_[REDACTED]')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED_EMAIL]')
+    .replace(/\b(?:\d[ -]?){13,19}\b/g, (match) => (looksLikeCardNumber(match) ? '[REDACTED_CARD]' : match))
     .slice(0, 1200);
 }
 
 export function sha256Hex(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+const SENSITIVE_BODY_KEY_RE =
+  /(password|passwd|pwd|token|secret|authorization|auth|cookie|session|api[_-]?key|card|pan|cvv|cvc|cvv2|otp|pin|ssn|ccv|security[_-]?code|ipn|signature)/i;
+
+/** Luhn checksum validation for plausible card-number strings. */
+export function isValidLuhn(digits: string): boolean {
+  let sum = 0;
+  let alt = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let n = Number(digits[i]);
+    if (alt) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    alt = !alt;
+  }
+  return sum % 10 === 0;
+}
+
+/** Detects card-number-shaped values (13-19 digits, optional spaces/dashes) that pass Luhn. */
+export function looksLikeCardNumber(value: string): boolean {
+  const digits = value.replace(/[\s-]/g, '');
+  if (!/^\d{13,19}$/.test(digits)) return false;
+  return isValidLuhn(digits);
+}
+
+/** Detects CVV/security-code-shaped values (3-4 digits) when the field name hints at it. */
+export function looksLikeCvv(key: string, value: string): boolean {
+  return /cvv2?|cvc2?|security[_-]?code/i.test(key) && /^\d{3,4}$/.test(value);
+}
+
+/** Detects OTP/one-time-code-shaped values when the field name hints at it. */
+export function looksLikeOtp(key: string, value: string): boolean {
+  return /otp|one[_-]?time|verification[_-]?code|auth[_-]?code|2fa[_-]?code/i.test(key) && /^\d{4,8}$/.test(value);
+}
+
+/**
+ * Redacts a single scalar value by key-name and value-shape sensitivity
+ * signals (card numbers, CVV, OTP, JWTs, bearer tokens, emails). Non-scalar
+ * values are returned unchanged (callers should recurse separately).
+ */
+export function redactSensitiveValue(key: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  if (SENSITIVE_BODY_KEY_RE.test(key)) return '[REDACTED]';
+  if (looksLikeCardNumber(value)) return '[REDACTED_CARD]';
+  if (looksLikeCvv(key, value)) return '[REDACTED]';
+  if (looksLikeOtp(key, value)) return '[REDACTED]';
+  return redactSensitiveText(value);
+}
+
+/**
+ * Recursively redacts a parsed JSON value in place (structurally), preserving
+ * non-sensitive evidence (product IDs, prices, quantities, totals, currency,
+ * order/payment status, etc.) while stripping credentials and PII by both key
+ * name and value shape. Bounded depth/breadth to avoid pathological payloads.
+ */
+export function redactJsonRecursive(value: unknown, depth = 0): unknown {
+  if (depth > 6) return '[DEPTH_LIMIT]';
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((item) => redactJsonRecursive(item, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 80)) {
+      if (v && typeof v === 'object') {
+        out[k] = redactJsonRecursive(v, depth + 1);
+      } else {
+        out[k] = redactSensitiveValue(k, v);
+      }
+    }
+    return out;
+  }
+  if (typeof value === 'string') return redactSensitiveText(value);
+  return value;
+}
+
+/** Redacts an application/x-www-form-urlencoded body by key-name and value-shape. */
+export function redactFormEncodedBody(raw: string): string {
+  try {
+    const params = new URLSearchParams(raw);
+    const out = new URLSearchParams();
+    for (const [k, v] of params.entries()) {
+      out.set(k, String(redactSensitiveValue(k, v)));
+    }
+    return out.toString();
+  } catch {
+    return redactSensitiveText(raw);
+  }
+}
+
+const BODY_CAPTURE_CONTENT_TYPE_RE = /^(application\/json|application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)/i;
+const MAX_RAW_BODY_CHARS = 8_000;
+const MAX_SANITIZED_BODY_CHARS = 2_000;
+
+export interface SanitizedBodyCapture {
+  sanitizedBody?: string;
+  captured: boolean;
+  truncated: boolean;
+  redactionApplied: boolean;
+}
+
+/**
+ * Captures and sanitizes an HTTP request/response body for evidence,
+ * enforcing content-type allow-listing and strict size limits. JSON bodies
+ * are recursively redacted; form-encoded bodies are redacted per field;
+ * multipart bodies only ever surface field names, never file contents; other
+ * text is passed through generic text redaction. Unsupported content types
+ * (binary, images, etc.) are never captured.
+ */
+export function captureSanitizedBody(rawBody: string | null | undefined, contentType: string): SanitizedBodyCapture {
+  if (!rawBody) return { captured: false, truncated: false, redactionApplied: false };
+  const ct = contentType.toLowerCase().trim();
+  if (!BODY_CAPTURE_CONTENT_TYPE_RE.test(ct)) {
+    return { captured: false, truncated: false, redactionApplied: false };
+  }
+  const rawTruncated = rawBody.length > MAX_RAW_BODY_CHARS;
+  const bounded = rawBody.slice(0, MAX_RAW_BODY_CHARS);
+  let sanitized: string;
+  if (ct.startsWith('application/json')) {
+    try {
+      sanitized = JSON.stringify(redactJsonRecursive(JSON.parse(bounded)));
+    } catch {
+      sanitized = redactSensitiveText(bounded);
+    }
+  } else if (ct.startsWith('application/x-www-form-urlencoded')) {
+    sanitized = redactFormEncodedBody(bounded);
+  } else if (ct.startsWith('multipart/form-data')) {
+    const fieldNames = [...bounded.matchAll(/name="([^"]+)"/g)].map((m) => m[1]!);
+    sanitized = fieldNames.length > 0
+      ? `multipart/form-data fields: ${[...new Set(fieldNames)].slice(0, 20).join(', ')} (file contents omitted)`
+      : 'multipart/form-data (no field names detected; file contents omitted)';
+  } else {
+    sanitized = redactSensitiveText(bounded);
+  }
+  const fieldsTruncated = sanitized.length > MAX_SANITIZED_BODY_CHARS;
+  sanitized = sanitized.slice(0, MAX_SANITIZED_BODY_CHARS);
+  return { sanitizedBody: sanitized, captured: true, truncated: rawTruncated || fieldsTruncated, redactionApplied: true };
 }

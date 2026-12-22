@@ -915,6 +915,13 @@ model WebsiteSecurityConfig {
   ssrfCallbackEnabled      Boolean  @default(false)
   apiAuthzEnabled          Boolean  @default(false)
   databaseMetadataEnabled  Boolean  @default(false)
+  paymentPriceIntegrityEnabled Boolean @default(false)
+  // Separate, dedicated human confirmation (distinct from the
+  // PAYMENT_ACTIVE_TAMPERING module tag itself) that this specific website is
+  // a non-production environment whose owner explicitly authorized active
+  // cart quantity/price/discount tampering requests. The worker requires both
+  // this flag AND the module tag before running runActiveCartTamperingChecks.
+  activeTamperingAuthorized Boolean @default(false)
   approvedScope            Json
   apiAuthzConfigEnc        String?
   apiAuthzConfigured       Boolean  @default(false)

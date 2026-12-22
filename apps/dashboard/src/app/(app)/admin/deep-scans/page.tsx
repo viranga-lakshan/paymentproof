@@ -19,6 +19,10 @@ type MaskedConfig = {
   ssrfCallbackEnabled: boolean;
   apiAuthzEnabled: boolean;
   databaseMetadataEnabled: boolean;
+  paymentPriceIntegrityEnabled?: boolean;
+  activeTamperingAuthorized?: boolean;
+  tokenCapabilityEnabled?: boolean;
+  domXssEnabled?: boolean;
   approvedScope: string[];
   dbConnectionTimeoutMs: number;
   ssrfCallbackServiceConfigured: boolean;
@@ -36,6 +40,12 @@ type MaskedConfig = {
     hasAccountBPassword?: boolean;
     ownerTokenMask?: string | null;
     otherTenantTokenMask?: string | null;
+    loginPath?: string | null;
+    loginEmailField?: string | null;
+    loginPasswordField?: string | null;
+    loginExtraFields?: Record<string, string>;
+    loginTokenJsonPath?: string | null;
+    loginTokenHeaderName?: string | null;
   };
   dbMetadata: {
     configured: boolean;
@@ -50,6 +60,7 @@ type CredentialVerificationSummary = {
   accountA: { configured: boolean; email: string | null; hasPassword: boolean; tokenMask: string | null; status: string; detail: string };
   accountB: { configured: boolean; email: string | null; hasPassword: boolean; tokenMask: string | null; status: string; detail: string };
   browserAuth?: { status: string; detail: string };
+  autoLogin?: { accountA?: { success: boolean; error?: string }; accountB?: { success: boolean; error?: string } };
 };
 
 function CredentialVerificationCard({ data, title }: { data: CredentialVerificationSummary; title: string }) {
@@ -95,6 +106,17 @@ function CredentialVerificationCard({ data, title }: { data: CredentialVerificat
           </div>
         </div>
       </div>
+      {data.autoLogin && (
+        <div className="rounded border border-border/70 bg-card/60 p-2.5 text-[11px] text-muted">
+          <span className="font-medium text-fg">Auto sign-in: </span>
+          {data.autoLogin.accountA && (
+            <span>Account A {data.autoLogin.accountA.success ? 'refreshed a fresh token' : `failed (${data.autoLogin.accountA.error ?? 'unknown error'})`}</span>
+          )}
+          {data.autoLogin.accountB && (
+            <span>{data.autoLogin.accountA ? ' · ' : ''}Account B {data.autoLogin.accountB.success ? 'refreshed a fresh token' : `failed (${data.autoLogin.accountB.error ?? 'unknown error'})`}</span>
+          )}
+        </div>
+      )}
       {data.browserAuth && (
         <div className="flex items-start gap-2 rounded border border-border/70 bg-card/60 p-2.5">
           {iconFor(data.browserAuth.status)}
@@ -143,10 +165,15 @@ type ReviewItem = {
       liveProgress?: Array<{ stage: string; label: string; status: string }>;
       credentialVerification?: CredentialVerificationSummary;
       moduleStatuses?: Array<{ module: string; label: string; status: string; summary: string; findingCount: number }>;
-      findings?: Array<{ code: string; title: string; severity: string; classification?: string }>;
+      findings?: Array<{ code: string; title: string; severity: string; classification?: string; confidence?: string; description?: string; recommendation?: string; attackerNarrative?: string }>;
+      riskRating?: string;
+      postureScore?: number;
+      executiveNarrative?: string;
     } | null;
   } | null;
 };
+
+const EXECUTABLE_MODULES = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER', 'PAYMENT_ACTIVE_TAMPERING'];
 
 const MODULE_LABELS: Record<string, string> = {
   PASSIVE_WEBSITE_SCAN: 'Passive website scan',
@@ -155,6 +182,10 @@ const MODULE_LABELS: Record<string, string> = {
   SSRF_CALLBACK_SAFE: 'SSRF callback verification (external callback only)',
   API_SECURITY: 'Read-only API authentication and IDOR checks',
   DATABASE_METADATA: 'Read-only PostgreSQL metadata review',
+  PAYMENT_PRICE_INTEGRITY: 'Payment & Price Integrity Assessment',
+  TOKEN_API_CAPABILITY: 'Token / API capability sweep',
+  DOM_XSS_BROWSER: 'Browser DOM-based XSS detection',
+  PAYMENT_ACTIVE_TAMPERING: 'Active cart tampering (state-changing, staging only)',
   AUTHENTICATION: 'Authentication (not implemented)',
   CONFIGURATION: 'Backend configuration (not implemented)',
   TLS_HEADERS: 'TLS and headers (covered by passive scan)',
@@ -168,6 +199,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [ssrfCallbackEnabled, setSsrfCallbackEnabled] = React.useState(cfg?.ssrfCallbackEnabled ?? false);
   const [apiAuthzEnabled, setApiAuthzEnabled] = React.useState(cfg?.apiAuthzEnabled ?? false);
   const [databaseMetadataEnabled, setDatabaseMetadataEnabled] = React.useState(cfg?.databaseMetadataEnabled ?? false);
+  const [paymentPriceIntegrityEnabled, setPaymentPriceIntegrityEnabled] = React.useState(cfg?.paymentPriceIntegrityEnabled ?? false);
+  const [activeTamperingAuthorized, setActiveTamperingAuthorized] = React.useState(cfg?.activeTamperingAuthorized ?? false);
+  const [tokenCapabilityEnabled, setTokenCapabilityEnabled] = React.useState(cfg?.tokenCapabilityEnabled ?? false);
+  const [domXssEnabled, setDomXssEnabled] = React.useState(cfg?.domXssEnabled ?? false);
   const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
   const [dbTimeoutMs, setDbTimeoutMs] = React.useState(cfg?.dbConnectionTimeoutMs ?? 5000);
   const [editCompanyName, setEditCompanyName] = React.useState(item.companyName);
@@ -191,6 +226,14 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [accountBPassword, setAccountBPassword] = React.useState('');
   const [ownerBearerToken, setOwnerBearerToken] = React.useState('');
   const [otherTenantBearerToken, setOtherTenantBearerToken] = React.useState('');
+  const [loginPath, setLoginPath] = React.useState(cfg?.apiAuthz.loginPath ?? '');
+  const [loginEmailField, setLoginEmailField] = React.useState(cfg?.apiAuthz.loginEmailField ?? 'email');
+  const [loginPasswordField, setLoginPasswordField] = React.useState(cfg?.apiAuthz.loginPasswordField ?? 'password');
+  const [loginExtraFieldsText, setLoginExtraFieldsText] = React.useState(
+    Object.entries(cfg?.apiAuthz.loginExtraFields ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'),
+  );
+  const [loginTokenJsonPath, setLoginTokenJsonPath] = React.useState(cfg?.apiAuthz.loginTokenJsonPath ?? '');
+  const [loginTokenHeaderName, setLoginTokenHeaderName] = React.useState(cfg?.apiAuthz.loginTokenHeaderName ?? '');
 
   const [dbConnectionString, setDbConnectionString] = React.useState('');
   const [showSecrets, setShowSecrets] = React.useState(true);
@@ -205,6 +248,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     setSsrfCallbackEnabled(cfg.ssrfCallbackEnabled);
     setApiAuthzEnabled(cfg.apiAuthzEnabled);
     setDatabaseMetadataEnabled(cfg.databaseMetadataEnabled);
+    setPaymentPriceIntegrityEnabled(cfg.paymentPriceIntegrityEnabled ?? false);
+    setActiveTamperingAuthorized(cfg.activeTamperingAuthorized ?? false);
+    setTokenCapabilityEnabled(cfg.tokenCapabilityEnabled ?? false);
+    setDomXssEnabled(cfg.domXssEnabled ?? false);
     setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
     setDbTimeoutMs(cfg.dbConnectionTimeoutMs ?? 5000);
     if (cfg.apiAuthz.configured) {
@@ -222,6 +269,12 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
       }
       setAccountAEmail(cfg.apiAuthz.accountAEmail ?? '');
       setAccountBEmail(cfg.apiAuthz.accountBEmail ?? '');
+      setLoginPath(cfg.apiAuthz.loginPath ?? '');
+      setLoginEmailField(cfg.apiAuthz.loginEmailField ?? 'email');
+      setLoginPasswordField(cfg.apiAuthz.loginPasswordField ?? 'password');
+      setLoginExtraFieldsText(Object.entries(cfg.apiAuthz.loginExtraFields ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'));
+      setLoginTokenJsonPath(cfg.apiAuthz.loginTokenJsonPath ?? '');
+      setLoginTokenHeaderName(cfg.apiAuthz.loginTokenHeaderName ?? '');
     }
   }, [cfg, item.websiteHost]);
 
@@ -251,6 +304,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           ssrfCallbackEnabled,
           apiAuthzEnabled,
           databaseMetadataEnabled,
+          paymentPriceIntegrityEnabled,
+          activeTamperingAuthorized,
+          tokenCapabilityEnabled,
+          domXssEnabled,
           approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
           dbConnectionTimeoutMs: dbTimeoutMs,
           companyName: editCompanyName.trim() || undefined,
@@ -276,6 +333,15 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           if (k && v) customHeaders[k] = v;
         }
       }
+      const loginExtraFields: Record<string, string> = {};
+      for (const line of loginExtraFieldsText.split(/\r?\n/)) {
+        const idx = line.indexOf(':');
+        if (idx > 0) {
+          const k = line.slice(0, idx).trim();
+          const v = line.slice(idx + 1).trim();
+          if (k && v) loginExtraFields[k] = v;
+        }
+      }
       return api(`/deep-scan-requests/admin/${item.id}/api-credentials`, {
         method: 'PUT',
         org: false,
@@ -292,6 +358,16 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           accountBPassword: accountBPassword || undefined,
           ownerBearerToken: ownerBearerToken.trim() || undefined,
           otherTenantBearerToken: otherTenantBearerToken.trim() || undefined,
+          ...(authType === 'SESSION_LOGIN'
+            ? {
+                loginPath: loginPath.trim() || undefined,
+                loginEmailField: loginEmailField.trim() || undefined,
+                loginPasswordField: loginPasswordField.trim() || undefined,
+                loginExtraFields: Object.keys(loginExtraFields).length ? loginExtraFields : undefined,
+                loginTokenJsonPath: loginTokenJsonPath.trim() || undefined,
+                loginTokenHeaderName: loginTokenHeaderName.trim() || undefined,
+              }
+            : {}),
         },
       });
     },
@@ -322,6 +398,44 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
       setFeedback('Credential verification check completed.');
     },
     onError: (err) => setFeedback(err instanceof Error ? err.message : 'Failed to verify credentials'),
+  });
+
+  const discoverLogin = useMutation({
+    mutationFn: () =>
+      api<{
+        discovery: {
+          success: boolean;
+          loginPath?: string;
+          loginEmailField?: string;
+          loginPasswordField?: string;
+          loginTokenJsonPath?: string;
+          loginTokenHeaderName?: string;
+          cookieBased?: boolean;
+          triedPages?: string[];
+          error?: string;
+        };
+      }>(`/deep-scan-requests/admin/${item.id}/discover-login`, {
+        method: 'POST',
+        org: false,
+        body: { email: accountAEmail.trim() || undefined, password: accountAPassword || undefined },
+      }),
+    onSuccess: async (res) => {
+      const d = res.discovery;
+      if (!d.success) {
+        setFeedback(`Login discovery failed: ${d.error ?? 'unknown error'}${d.triedPages?.length ? ` (tried: ${d.triedPages.join(', ')})` : ''}`);
+        return;
+      }
+      if (d.loginPath) setLoginPath(d.loginPath);
+      if (d.loginEmailField) setLoginEmailField(d.loginEmailField);
+      if (d.loginPasswordField) setLoginPasswordField(d.loginPasswordField);
+      if (d.loginTokenJsonPath) setLoginTokenJsonPath(d.loginTokenJsonPath);
+      if (d.loginTokenHeaderName) setLoginTokenHeaderName(d.loginTokenHeaderName);
+      setFeedback(
+        `Discovered and saved the login flow (${d.loginPath}). Click "Test saved credentials" now.${d.cookieBased ? ' Token appears to be a session cookie.' : ''}`,
+      );
+      await onUpdated();
+    },
+    onError: (err) => setFeedback(err instanceof Error ? err.message : 'Failed to discover the login flow'),
   });
 
   const saveDbConfig = useMutation({
@@ -376,6 +490,21 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={ssrfCallbackEnabled} onChange={(e) => setSsrfCallbackEnabled(e.target.checked)} /> SSRF Callback Verification <Badge tone={cfg?.ssrfCallbackServiceConfigured ? 'ok' : 'warn'}>{cfg?.ssrfCallbackServiceConfigured ? 'READY' : 'CONFIGURATION MISSING'}</Badge></label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={apiAuthzEnabled} onChange={(e) => setApiAuthzEnabled(e.target.checked)} /> API Auth / IDOR Testing</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={databaseMetadataEnabled} onChange={(e) => setDatabaseMetadataEnabled(e.target.checked)} /> PostgreSQL Metadata Review</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={paymentPriceIntegrityEnabled} onChange={(e) => setPaymentPriceIntegrityEnabled(e.target.checked)} /> Payment &amp; Price Integrity Assessment</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={tokenCapabilityEnabled} onChange={(e) => setTokenCapabilityEnabled(e.target.checked)} /> Token / API Capability Sweep</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={domXssEnabled} onChange={(e) => setDomXssEnabled(e.target.checked)} /> Browser DOM-based XSS Detection</label>
+          </div>
+          <div className="space-y-1 rounded-md border border-amber-600/40 bg-amber-950/20 p-2">
+            <label className="flex items-center gap-2 text-xs font-medium text-amber-200">
+              <input type="checkbox" checked={activeTamperingAuthorized} onChange={(e) => setActiveTamperingAuthorized(e.target.checked)} />
+              Active Cart Tampering Authorized
+            </label>
+            <p className="text-[11px] leading-snug text-amber-200/80">
+              State-changing. Only enable this if you have personally confirmed, with the website owner, that <strong>{item.websiteHost}</strong> is a
+              non-production environment and that active quantity/price/discount tampering requests are authorized here. The probe is restricted to
+              pre-checkout cart/basket endpoints and never touches checkout, payment, webhook, refund, or order-finalization paths regardless of this
+              setting.
+            </p>
           </div>
           <div className="grid gap-2 md:grid-cols-2">
             <Field id={`${item.id}-cfg-company`} label="Company name"><Input value={editCompanyName} onChange={(e) => setEditCompanyName(e.target.value)} /></Field>
@@ -426,7 +555,34 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
                   ))}
                 </div>
               )}
+              {latestRun.results?.riskRating && (
+                <div className="rounded-md border border-border bg-surface p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">Overall risk</span>
+                    <Badge tone={latestRun.results.riskRating === 'CRITICAL' || latestRun.results.riskRating === 'HIGH' ? 'danger' : latestRun.results.riskRating === 'MEDIUM' ? 'warn' : 'ok'}>{latestRun.results.riskRating}</Badge>
+                    {typeof latestRun.results.postureScore === 'number' && <span className="text-[11px] text-muted">Security posture {latestRun.results.postureScore}/100</span>}
+                  </div>
+                  {latestRun.results.executiveNarrative && <p className="mt-2 text-fg">{latestRun.results.executiveNarrative}</p>}
+                </div>
+              )}
               {latestRun.results?.summary && <p className="text-fg">{latestRun.results.summary}</p>}
+              {latestRun.results?.findings && latestRun.results.findings.length > 0 && (
+                <div className="space-y-2">
+                  <strong>Findings ({latestRun.results.findings.length})</strong>
+                  {latestRun.results.findings.map((f, i) => (
+                    <details key={f.code + i} className="rounded-md border border-border bg-surface p-2">
+                      <summary className="flex cursor-pointer flex-wrap items-center gap-2">
+                        <Badge tone={f.severity === 'CRITICAL' || f.severity === 'HIGH' ? 'danger' : f.severity === 'MEDIUM' ? 'warn' : 'neutral'}>{f.severity}</Badge>
+                        {f.classification && <Badge tone={f.classification === 'CONFIRMED' ? 'danger' : f.classification === 'POTENTIAL' ? 'warn' : 'neutral'}>{f.classification}</Badge>}
+                        <span className="font-medium text-fg">{f.title}</span>
+                      </summary>
+                      {f.description && <p className="mt-2 text-muted">{f.description}</p>}
+                      {f.attackerNarrative && <p className="mt-1 text-fg"><strong>What an attacker can do:</strong> {f.attackerNarrative}</p>}
+                      {f.recommendation && <p className="mt-1 text-fg"><strong>Fix:</strong> {f.recommendation}</p>}
+                    </details>
+                  ))}
+                </div>
+              )}
               {latestRun.results?.moduleStatuses && latestRun.results.moduleStatuses.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {latestRun.results.moduleStatuses.map((mod) => (
@@ -511,9 +667,55 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <Field id={`${item.id}-acc-a-pass`} label="Test account A password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountAPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountAPassword} onChange={(e) => setAccountAPassword(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-b-email`} label="Test account B email"><Input value={accountBEmail} onChange={(e) => setAccountBEmail(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-b-pass`} label="Test account B password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountBPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountBPassword} onChange={(e) => setAccountBPassword(e.target.value)} /></Field>
-            <Field id={`${item.id}-tok-a`} label="Account A token / cookie / API key"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.ownerTokenMask ? `Saved (${cfg.apiAuthz.ownerTokenMask}) — enter new value to replace` : 'Paste bearer token, session cookie, or API key'} value={ownerBearerToken} onChange={(e) => setOwnerBearerToken(e.target.value)} /></Field>
-            <Field id={`${item.id}-tok-b`} label="Account B token / cookie (optional)"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.otherTenantTokenMask ? `Saved (${cfg.apiAuthz.otherTenantTokenMask}) — enter new value to replace` : 'Optional second test account for cross-tenant IDOR'} value={otherTenantBearerToken} onChange={(e) => setOtherTenantBearerToken(e.target.value)} /></Field>
+            {authType !== 'SESSION_LOGIN' && (
+              <>
+                <Field id={`${item.id}-tok-a`} label="Account A token / cookie / API key"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.ownerTokenMask ? `Saved (${cfg.apiAuthz.ownerTokenMask}) — enter new value to replace` : 'Paste bearer token, session cookie, or API key'} value={ownerBearerToken} onChange={(e) => setOwnerBearerToken(e.target.value)} /></Field>
+                <Field id={`${item.id}-tok-b`} label="Account B token / cookie (optional)"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.otherTenantTokenMask ? `Saved (${cfg.apiAuthz.otherTenantTokenMask}) — enter new value to replace` : 'Optional second test account for cross-tenant IDOR'} value={otherTenantBearerToken} onChange={(e) => setOtherTenantBearerToken(e.target.value)} /></Field>
+              </>
+            )}
           </div>
+          {authType === 'SESSION_LOGIN' && (
+            <div className="space-y-2 rounded-md border border-border/70 bg-card/40 p-2.5">
+              <p className="text-[11px] text-muted">
+                Just enter the test account email and password above — the tool learns this site&apos;s login by itself (the first time you test or scan) and then fetches a fresh token automatically every time. The boxes below are filled in automatically; you normally never type in them.{cfg?.apiAuthz.ownerTokenMask ? ` Last token: ${cfg.apiAuthz.ownerTokenMask}.` : ''} The grey text in each box below is only an example — type the real value, it is not filled in for you.
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={discoverLogin.isPending}
+                disabled={!accountAEmail.trim() || (!accountAPassword && !cfg?.apiAuthz.hasAccountAPassword)}
+                onClick={() => discoverLogin.mutate()}
+              >
+                Discover login automatically (uses the browser to log in as Test account A and read off the API shape)
+              </Button>
+              {discoverLogin.isPending && <p className="text-[11px] text-muted">Logging in through the browser and reading off the API shape — this can take up to 20-30 seconds…</p>}
+              {discoverLogin.isSuccess && !discoverLogin.data.discovery.success && (
+                <p className="text-[11px] text-danger">
+                  Login discovery failed: {discoverLogin.data.discovery.error ?? 'unknown error'}
+                  {discoverLogin.data.discovery.triedPages?.length ? ` (tried: ${discoverLogin.data.discovery.triedPages.join(', ')})` : ''}
+                </p>
+              )}
+              {discoverLogin.isSuccess && discoverLogin.data.discovery.success && (
+                <p className="text-[11px] text-ok">
+                  Discovered the login flow ({discoverLogin.data.discovery.loginPath}). The login flow was saved automatically — click &quot;Test saved credentials&quot; now.
+                  {discoverLogin.data.discovery.cookieBased ? ' Token appears to be a session cookie.' : ''}
+                </p>
+              )}
+              {discoverLogin.isError && (
+                <p className="text-[11px] text-danger">{discoverLogin.error instanceof Error ? discoverLogin.error.message : 'Failed to discover the login flow'}</p>
+              )}
+              <div className="grid gap-2 md:grid-cols-2">
+                <Field id={`${item.id}-login-path`} label="Login endpoint (POST path)"><Input placeholder="/api/auth/login" value={loginPath} onChange={(e) => setLoginPath(e.target.value)} /></Field>
+                <Field id={`${item.id}-login-email-field`} label="Email field name in login request body"><Input placeholder="email" value={loginEmailField} onChange={(e) => setLoginEmailField(e.target.value)} /></Field>
+                <Field id={`${item.id}-login-password-field`} label="Password field name in login request body"><Input placeholder="password" value={loginPasswordField} onChange={(e) => setLoginPasswordField(e.target.value)} /></Field>
+                <Field id={`${item.id}-login-token-path`} label="Token JSON path in login response (optional)"><Input placeholder="e.g. data.accessToken (blank tries common field names)" value={loginTokenJsonPath} onChange={(e) => setLoginTokenJsonPath(e.target.value)} /></Field>
+                <Field id={`${item.id}-login-token-header`} label="Token response header name (optional)"><Input placeholder="e.g. x-auth-token (if the token isn't in the JSON body)" value={loginTokenHeaderName} onChange={(e) => setLoginTokenHeaderName(e.target.value)} /></Field>
+              </div>
+              <Field id={`${item.id}-login-extra-fields`} label="Extra login request fields (optional, one per line: field: value)">
+                <Textarea rows={2} placeholder={'client_id: web\nremember_me: true'} value={loginExtraFieldsText} onChange={(e) => setLoginExtraFieldsText(e.target.value)} />
+              </Field>
+            </div>
+          )}
           <Field id={`${item.id}-custom-headers`} label="Custom API headers (optional, one per line: Header-Name: value)">
             <Textarea rows={2} placeholder={'x-gctx-request-origin-locale: en-US\nx-gctx-request-origin-region-id: 10'} value={customHeadersText} onChange={(e) => setCustomHeadersText(e.target.value)} />
           </Field>
@@ -528,7 +730,18 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
                 </Button>
               </>
             )}
-            <Button size="sm" variant="secondary" loading={saveApiCreds.isPending} disabled={!cfg?.apiAuthz.configured && ownerBearerToken.trim().length < 6 && !(authType === 'BASIC' && accountAEmail.trim() && accountAPassword.trim())} onClick={() => saveApiCreds.mutate()}>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={saveApiCreds.isPending}
+              disabled={
+                !cfg?.apiAuthz.configured &&
+                ownerBearerToken.trim().length < 6 &&
+                !(authType === 'BASIC' && accountAEmail.trim() && accountAPassword.trim()) &&
+                !(authType === 'SESSION_LOGIN' && loginPath.trim() && accountAEmail.trim() && accountAPassword.trim())
+              }
+              onClick={() => saveApiCreds.mutate()}
+            >
               {cfg?.apiAuthz.configured ? 'Update encrypted API credentials' : 'Save encrypted API credentials'}
             </Button>
           </div>
@@ -578,6 +791,9 @@ export default function DeepScanAdminPage() {
   const [includeSsrfCallback, setIncludeSsrfCallback] = React.useState(false);
   const [includeApiSecurity, setIncludeApiSecurity] = React.useState(false);
   const [includeDatabaseMetadata, setIncludeDatabaseMetadata] = React.useState(false);
+  const [includePaymentPriceIntegrity, setIncludePaymentPriceIntegrity] = React.useState(true);
+  const [includeTokenCapability, setIncludeTokenCapability] = React.useState(true);
+  const [includeDomXss, setIncludeDomXss] = React.useState(true);
   const [approveImmediately, setApproveImmediately] = React.useState(true);
   const [notes, setNotes] = React.useState<Record<string, string>>({});
   const [scope, setScope] = React.useState<Record<string, string>>({});
@@ -617,12 +833,15 @@ export default function DeepScanAdminPage() {
         includeSsrfCallback,
         includeApiSecurity,
         includeDatabaseMetadata,
+        includePaymentPriceIntegrity,
+        includeTokenCapability,
+        includeDomXss,
         approveImmediately,
       },
     }),
     onSuccess: async () => {
       setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl(''); setDocumentReference('');
-      setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false); setIncludeDatabaseMetadata(false);
+      setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false); setIncludeDatabaseMetadata(false); setIncludePaymentPriceIntegrity(false); setIncludeTokenCapability(false); setIncludeDomXss(false);
       await refresh();
     },
   });
@@ -633,7 +852,7 @@ export default function DeepScanAdminPage() {
       body: {
         documentsReceived: received[item.id] === true,
         approvedScope: (scope[item.id] || item.websiteHost).split(',').map((x) => x.trim()).filter(Boolean),
-        approvedModules: item.requestedModules.filter((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m)),
+        approvedModules: item.requestedModules.filter((m) => EXECUTABLE_MODULES.includes(m)),
         reviewNotes,
         validityDays: 7,
       },
@@ -670,6 +889,9 @@ export default function DeepScanAdminPage() {
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSsrfCallback} onChange={(e) => setIncludeSsrfCallback(e.target.checked)} /> Also request SSRF callback verification (GET-only URL parameters; sends only to our configured public HTTPS callback receiver; no internal/private address probing).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeApiSecurity} onChange={(e) => setIncludeApiSecurity(e.target.checked)} /> Also request read-only API authentication/IDOR checks (configured by admin below).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDatabaseMetadata} onChange={(e) => setIncludeDatabaseMetadata(e.target.checked)} /> Also request read-only PostgreSQL metadata review (configured by admin below).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includePaymentPriceIntegrity} onChange={(e) => setIncludePaymentPriceIntegrity(e.target.checked)} /> Payment &amp; Price Integrity Assessment: server-side price validation, cart/order/discount integrity, payment confirmation and webhook security checks, with captured HTTP evidence (read-only on production; requires separate scope approval).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeTokenCapability} onChange={(e) => setIncludeTokenCapability(e.target.checked)} /> Token / API capability sweep: what an attacker can reach with the configured token vs. no token (read-only GETs, needs API credentials below).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDomXss} onChange={(e) => setIncludeDomXss(e.target.checked)} /> Browser DOM-based XSS detection: benign canary in the URL fragment traced into dangerous DOM sinks (nothing is sent to the server).</label>
             <label className="flex items-center gap-2 text-sm font-medium text-fg md:col-span-2"><input type="checkbox" checked={approveImmediately} onChange={(e) => setApproveImmediately(e.target.checked)} /> Approve immediately (manual authorization review already completed).</label>
             <div className="flex justify-end md:col-span-2"><Button type="submit" loading={addWebsite.isPending} disabled={!organizationId || !contactEmail.trim() || !websiteUrl.trim()}>{approveImmediately ? 'Add & approve website' : 'Add to review queue'}</Button></div>
           </form>
@@ -713,7 +935,7 @@ export default function DeepScanAdminPage() {
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={received[item.id] ?? false} onChange={(e) => setReceived((s) => ({ ...s, [item.id]: e.target.checked }))} /> Authorization document received and manually reviewed</label>
                   <div className="flex flex-wrap justify-end gap-2 md:col-span-2">
                     <Button variant="secondary" onClick={() => reject.mutate(item)} loading={reject.isPending}>Reject</Button>
-                    <Button onClick={() => approve.mutate({ item, reviewNotes: notes[item.id] || '' })} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
+                    <Button onClick={() => approve.mutate({ item, reviewNotes: notes[item.id] || '' })} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m) => EXECUTABLE_MODULES.includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
                   </div>
                 </div>
               )}
