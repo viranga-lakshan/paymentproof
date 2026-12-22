@@ -10,7 +10,7 @@ export const IMPLEMENTED_DEEP_SCAN_MODULES: readonly string[] = [
   'API_SECURITY',
   'DATABASE_METADATA',
   // Evidence-based payment & price integrity review (read-only on production).
-  'PAYMENT_INTEGRITY',
+  'PAYMENT_PRICE_INTEGRITY',
   // "What can an attacker do with this token / API": read-only reachability sweep.
   'TOKEN_API_CAPABILITY',
   // Browser-instrumented DOM-based XSS sink detection (benign canary, URL fragment only).

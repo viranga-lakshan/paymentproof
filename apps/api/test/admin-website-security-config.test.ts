@@ -197,20 +197,20 @@ describe('admin-controlled website security configuration & orchestration', () =
     const url = `/api/v1/deep-scan-requests/admin/${reqRecord.id}/config`;
     const modulesOf = async () => ((await prisma.deepScanRequest.findUnique({ where: { id: reqRecord.id } }))!.approvedModules as string[]);
 
-    const enabled = await call(admin, 'put', url, { ...base, paymentIntegrityEnabled: true, tokenCapabilityEnabled: true, domXssEnabled: true }).expect(200);
-    expect(enabled.body.config).toMatchObject({ paymentIntegrityEnabled: true, tokenCapabilityEnabled: true, domXssEnabled: true });
-    expect(await modulesOf()).toEqual(expect.arrayContaining(['PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER']));
+    const enabled = await call(admin, 'put', url, { ...base, paymentPriceIntegrityEnabled: true, tokenCapabilityEnabled: true, domXssEnabled: true }).expect(200);
+    expect(enabled.body.config).toMatchObject({ paymentPriceIntegrityEnabled: true, tokenCapabilityEnabled: true, domXssEnabled: true });
+    expect(await modulesOf()).toEqual(expect.arrayContaining(['PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER']));
 
     // A later save that omits the flags must not silently drop them.
     await call(admin, 'put', url, { ...base, sqlInjectionEnabled: true }).expect(200);
-    expect(await modulesOf()).toEqual(expect.arrayContaining(['PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER', 'SQL_INJECTION_SAFE']));
+    expect(await modulesOf()).toEqual(expect.arrayContaining(['PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER', 'SQL_INJECTION_SAFE']));
     const read = await call(admin, 'get', url).expect(200);
-    expect(read.body.config).toMatchObject({ paymentIntegrityEnabled: true, domXssEnabled: true });
+    expect(read.body.config).toMatchObject({ paymentPriceIntegrityEnabled: true, domXssEnabled: true });
 
     // Explicit false removes a tag.
-    await call(admin, 'put', url, { ...base, paymentIntegrityEnabled: false }).expect(200);
+    await call(admin, 'put', url, { ...base, paymentPriceIntegrityEnabled: false }).expect(200);
     const after = await modulesOf();
-    expect(after).not.toContain('PAYMENT_INTEGRITY');
+    expect(after).not.toContain('PAYMENT_PRICE_INTEGRITY');
     expect(after).toContain('DOM_XSS_BROWSER');
   }, 45_000);
 

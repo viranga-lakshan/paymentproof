@@ -19,7 +19,7 @@ type MaskedConfig = {
   ssrfCallbackEnabled: boolean;
   apiAuthzEnabled: boolean;
   databaseMetadataEnabled: boolean;
-  paymentIntegrityEnabled?: boolean;
+  paymentPriceIntegrityEnabled?: boolean;
   tokenCapabilityEnabled?: boolean;
   domXssEnabled?: boolean;
   approvedScope: string[];
@@ -172,6 +172,8 @@ type ReviewItem = {
   } | null;
 };
 
+const EXECUTABLE_MODULES = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'];
+
 const MODULE_LABELS: Record<string, string> = {
   PASSIVE_WEBSITE_SCAN: 'Passive website scan',
   SQL_INJECTION_SAFE: 'Bounded SQL injection checks',
@@ -179,7 +181,7 @@ const MODULE_LABELS: Record<string, string> = {
   SSRF_CALLBACK_SAFE: 'SSRF callback verification (external callback only)',
   API_SECURITY: 'Read-only API authentication and IDOR checks',
   DATABASE_METADATA: 'Read-only PostgreSQL metadata review',
-  PAYMENT_INTEGRITY: 'Payment & price integrity (evidence-based)',
+  PAYMENT_PRICE_INTEGRITY: 'Payment & Price Integrity Assessment',
   TOKEN_API_CAPABILITY: 'Token / API capability sweep',
   DOM_XSS_BROWSER: 'Browser DOM-based XSS detection',
   AUTHENTICATION: 'Authentication (not implemented)',
@@ -195,7 +197,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [ssrfCallbackEnabled, setSsrfCallbackEnabled] = React.useState(cfg?.ssrfCallbackEnabled ?? false);
   const [apiAuthzEnabled, setApiAuthzEnabled] = React.useState(cfg?.apiAuthzEnabled ?? false);
   const [databaseMetadataEnabled, setDatabaseMetadataEnabled] = React.useState(cfg?.databaseMetadataEnabled ?? false);
-  const [paymentIntegrityEnabled, setPaymentIntegrityEnabled] = React.useState(cfg?.paymentIntegrityEnabled ?? false);
+  const [paymentPriceIntegrityEnabled, setPaymentPriceIntegrityEnabled] = React.useState(cfg?.paymentPriceIntegrityEnabled ?? false);
   const [tokenCapabilityEnabled, setTokenCapabilityEnabled] = React.useState(cfg?.tokenCapabilityEnabled ?? false);
   const [domXssEnabled, setDomXssEnabled] = React.useState(cfg?.domXssEnabled ?? false);
   const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
@@ -243,7 +245,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     setSsrfCallbackEnabled(cfg.ssrfCallbackEnabled);
     setApiAuthzEnabled(cfg.apiAuthzEnabled);
     setDatabaseMetadataEnabled(cfg.databaseMetadataEnabled);
-    setPaymentIntegrityEnabled(cfg.paymentIntegrityEnabled ?? false);
+    setPaymentPriceIntegrityEnabled(cfg.paymentPriceIntegrityEnabled ?? false);
     setTokenCapabilityEnabled(cfg.tokenCapabilityEnabled ?? false);
     setDomXssEnabled(cfg.domXssEnabled ?? false);
     setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
@@ -298,7 +300,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           ssrfCallbackEnabled,
           apiAuthzEnabled,
           databaseMetadataEnabled,
-          paymentIntegrityEnabled,
+          paymentPriceIntegrityEnabled,
           tokenCapabilityEnabled,
           domXssEnabled,
           approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
@@ -483,7 +485,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={ssrfCallbackEnabled} onChange={(e) => setSsrfCallbackEnabled(e.target.checked)} /> SSRF Callback Verification <Badge tone={cfg?.ssrfCallbackServiceConfigured ? 'ok' : 'warn'}>{cfg?.ssrfCallbackServiceConfigured ? 'READY' : 'CONFIGURATION MISSING'}</Badge></label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={apiAuthzEnabled} onChange={(e) => setApiAuthzEnabled(e.target.checked)} /> API Auth / IDOR Testing</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={databaseMetadataEnabled} onChange={(e) => setDatabaseMetadataEnabled(e.target.checked)} /> PostgreSQL Metadata Review</label>
-            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={paymentIntegrityEnabled} onChange={(e) => setPaymentIntegrityEnabled(e.target.checked)} /> Payment &amp; Price Integrity Review</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={paymentPriceIntegrityEnabled} onChange={(e) => setPaymentPriceIntegrityEnabled(e.target.checked)} /> Payment &amp; Price Integrity Assessment</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={tokenCapabilityEnabled} onChange={(e) => setTokenCapabilityEnabled(e.target.checked)} /> Token / API Capability Sweep</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={domXssEnabled} onChange={(e) => setDomXssEnabled(e.target.checked)} /> Browser DOM-based XSS Detection</label>
           </div>
@@ -772,7 +774,7 @@ export default function DeepScanAdminPage() {
   const [includeSsrfCallback, setIncludeSsrfCallback] = React.useState(false);
   const [includeApiSecurity, setIncludeApiSecurity] = React.useState(false);
   const [includeDatabaseMetadata, setIncludeDatabaseMetadata] = React.useState(false);
-  const [includePaymentIntegrity, setIncludePaymentIntegrity] = React.useState(true);
+  const [includePaymentPriceIntegrity, setIncludePaymentPriceIntegrity] = React.useState(true);
   const [includeTokenCapability, setIncludeTokenCapability] = React.useState(true);
   const [includeDomXss, setIncludeDomXss] = React.useState(true);
   const [approveImmediately, setApproveImmediately] = React.useState(true);
@@ -814,7 +816,7 @@ export default function DeepScanAdminPage() {
         includeSsrfCallback,
         includeApiSecurity,
         includeDatabaseMetadata,
-        includePaymentIntegrity,
+        includePaymentPriceIntegrity,
         includeTokenCapability,
         includeDomXss,
         approveImmediately,
@@ -822,7 +824,7 @@ export default function DeepScanAdminPage() {
     }),
     onSuccess: async () => {
       setCompanyName(''); setContactName(''); setContactEmail(''); setWebsiteUrl(''); setDocumentReference('');
-      setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false); setIncludeDatabaseMetadata(false);
+      setIncludeSqlInjection(false); setIncludeReflectedXss(false); setIncludeSsrfCallback(false); setIncludeApiSecurity(false); setIncludeDatabaseMetadata(false); setIncludePaymentPriceIntegrity(false); setIncludeTokenCapability(false); setIncludeDomXss(false);
       await refresh();
     },
   });
@@ -833,7 +835,7 @@ export default function DeepScanAdminPage() {
       body: {
         documentsReceived: received[item.id] === true,
         approvedScope: (scope[item.id] || item.websiteHost).split(',').map((x) => x.trim()).filter(Boolean),
-        approvedModules: item.requestedModules.filter((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'].includes(m)),
+        approvedModules: item.requestedModules.filter((m) => EXECUTABLE_MODULES.includes(m)),
         reviewNotes,
         validityDays: 7,
       },
@@ -870,7 +872,7 @@ export default function DeepScanAdminPage() {
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeSsrfCallback} onChange={(e) => setIncludeSsrfCallback(e.target.checked)} /> Also request SSRF callback verification (GET-only URL parameters; sends only to our configured public HTTPS callback receiver; no internal/private address probing).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeApiSecurity} onChange={(e) => setIncludeApiSecurity(e.target.checked)} /> Also request read-only API authentication/IDOR checks (configured by admin below).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDatabaseMetadata} onChange={(e) => setIncludeDatabaseMetadata(e.target.checked)} /> Also request read-only PostgreSQL metadata review (configured by admin below).</label>
-            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includePaymentIntegrity} onChange={(e) => setIncludePaymentIntegrity(e.target.checked)} /> Payment &amp; price integrity review: server-side price validation, cart/order integrity, payment verification, with captured HTTP evidence (read-only on production).</label>
+            <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includePaymentPriceIntegrity} onChange={(e) => setIncludePaymentPriceIntegrity(e.target.checked)} /> Payment &amp; Price Integrity Assessment: server-side price validation, cart/order/discount integrity, payment confirmation and webhook security checks, with captured HTTP evidence (read-only on production; requires separate scope approval).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeTokenCapability} onChange={(e) => setIncludeTokenCapability(e.target.checked)} /> Token / API capability sweep: what an attacker can reach with the configured token vs. no token (read-only GETs, needs API credentials below).</label>
             <label className="flex items-center gap-2 text-sm text-fg md:col-span-2"><input type="checkbox" checked={includeDomXss} onChange={(e) => setIncludeDomXss(e.target.checked)} /> Browser DOM-based XSS detection: benign canary in the URL fragment traced into dangerous DOM sinks (nothing is sent to the server).</label>
             <label className="flex items-center gap-2 text-sm font-medium text-fg md:col-span-2"><input type="checkbox" checked={approveImmediately} onChange={(e) => setApproveImmediately(e.target.checked)} /> Approve immediately (manual authorization review already completed).</label>
@@ -916,7 +918,7 @@ export default function DeepScanAdminPage() {
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={received[item.id] ?? false} onChange={(e) => setReceived((s) => ({ ...s, [item.id]: e.target.checked }))} /> Authorization document received and manually reviewed</label>
                   <div className="flex flex-wrap justify-end gap-2 md:col-span-2">
                     <Button variant="secondary" onClick={() => reject.mutate(item)} loading={reject.isPending}>Reject</Button>
-                    <Button onClick={() => approve.mutate({ item, reviewNotes: notes[item.id] || '' })} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'].includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
+                    <Button onClick={() => approve.mutate({ item, reviewNotes: notes[item.id] || '' })} loading={approve.isPending} disabled={!received[item.id] || !item.requestedModules.some((m) => EXECUTABLE_MODULES.includes(m)) || (notes[item.id] || '').trim().length < 5}>Approve scope</Button>
                   </div>
                 </div>
               )}

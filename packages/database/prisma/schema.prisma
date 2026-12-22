@@ -915,6 +915,7 @@ model WebsiteSecurityConfig {
   ssrfCallbackEnabled      Boolean  @default(false)
   apiAuthzEnabled          Boolean  @default(false)
   databaseMetadataEnabled  Boolean  @default(false)
+  paymentPriceIntegrityEnabled Boolean @default(false)
   approvedScope            Json
   apiAuthzConfigEnc        String?
   apiAuthzConfigured       Boolean  @default(false)

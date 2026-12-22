@@ -139,6 +139,7 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
     ssrfCallbackEnabled: cfgRow.ssrfCallbackEnabled,
     apiAuthzEnabled: cfgRow.apiAuthzEnabled,
     databaseMetadataEnabled: cfgRow.databaseMetadataEnabled,
+    paymentPriceIntegrityEnabled: cfgRow.paymentPriceIntegrityEnabled,
     approvedScope: cfgRow.approvedScope,
     dbConnectionTimeoutMs: cfgRow.dbConnectionTimeoutMs,
     ssrfCallbackServiceConfigured: Boolean(config().SSRF_CALLBACK_BASE_URL),

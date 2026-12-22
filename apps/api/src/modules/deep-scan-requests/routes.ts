@@ -30,7 +30,7 @@ import {
 } from './website-config';
 
 export const deepScanRequestsRouter = Router();
-const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA', 'PAYMENT_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'] as const;
+const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'] as const;
 const approvalSchema = z.object({
   documentsReceived: z.literal(true),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
@@ -242,7 +242,7 @@ const adminCreateSchema = z.object({
   includeSsrfCallback: z.boolean().default(false),
   includeApiSecurity: z.boolean().default(false),
   includeDatabaseMetadata: z.boolean().default(false),
-  includePaymentIntegrity: z.boolean().default(false),
+  includePaymentPriceIntegrity: z.boolean().default(false),
   includeTokenCapability: z.boolean().default(false),
   includeDomXss: z.boolean().default(false),
   approveImmediately: z.boolean().default(false),
@@ -268,7 +268,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
   const companyName = input.companyName || websiteHost || organization.name;
   const contactName = input.contactName || input.contactEmail.split('@')[0]?.slice(0, 150) || 'Authorized Contact';
   const id = randomUUID();
-  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : []), ...(input.includePaymentIntegrity ? ['PAYMENT_INTEGRITY'] : []), ...(input.includeTokenCapability ? ['TOKEN_API_CAPABILITY'] : []), ...(input.includeDomXss ? ['DOM_XSS_BROWSER'] : [])];
+  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : []), ...(input.includePaymentPriceIntegrity ? ['PAYMENT_PRICE_INTEGRITY'] : []), ...(input.includeTokenCapability ? ['TOKEN_API_CAPABILITY'] : []), ...(input.includeDomXss ? ['DOM_XSS_BROWSER'] : [])];
   if (input.approveImmediately) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
@@ -292,6 +292,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
         ssrfCallbackEnabled: input.includeSsrfCallback,
         apiAuthzEnabled: input.includeApiSecurity,
         databaseMetadataEnabled: input.includeDatabaseMetadata,
+        paymentPriceIntegrityEnabled: input.includePaymentPriceIntegrity,
         updatedById: user.id,
       },
       update: {
@@ -301,6 +302,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
         ssrfCallbackEnabled: input.includeSsrfCallback,
         apiAuthzEnabled: input.includeApiSecurity,
         databaseMetadataEnabled: input.includeDatabaseMetadata,
+        paymentPriceIntegrityEnabled: input.includePaymentPriceIntegrity,
         updatedById: user.id,
       },
     });
@@ -314,6 +316,9 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
     input.websiteUrl, websiteHost, JSON.stringify([websiteHost]), JSON.stringify(requestedModules), input.documentReference ?? null,
   );
   await ensureWebsiteSecurityConfig(id, input.organizationId, [websiteHost]);
+  if (input.includePaymentPriceIntegrity) {
+    await prisma.websiteSecurityConfig.update({ where: { requestId: id }, data: { paymentPriceIntegrityEnabled: true } });
+  }
   await audit(req, { action: 'deepscan.admin_created', entityType: 'DeepScanRequest', entityId: id, organizationId: input.organizationId, metadata: { websiteHost, requestedModules, documentReference: input.documentReference ?? null } });
   res.status(201).json({ request: rows[0] });
 });
@@ -877,6 +882,7 @@ deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async 
           ssrfCallbackEnabled: Boolean(row.approvedModules?.includes('SSRF_CALLBACK_SAFE')),
           apiAuthzEnabled: Boolean(row.approvedModules?.includes('API_SECURITY')),
           databaseMetadataEnabled: Boolean(row.approvedModules?.includes('DATABASE_METADATA')),
+          paymentPriceIntegrityEnabled: Boolean(row.approvedModules?.includes('PAYMENT_PRICE_INTEGRITY')),
           approvedScope: row.approvedScope ?? [row.websiteHost],
           dbConnectionTimeoutMs: 5000,
           ssrfCallbackServiceConfigured: Boolean(config().SSRF_CALLBACK_BASE_URL),
@@ -903,7 +909,6 @@ function extraModuleFlags(row: { approvedModules?: unknown; requestedModules?: u
   const requested = Array.isArray(row.requestedModules) ? (row.requestedModules as unknown[]) : [];
   const active = approved.length > 0 ? approved : requested;
   return {
-    paymentIntegrityEnabled: active.includes('PAYMENT_INTEGRITY'),
     tokenCapabilityEnabled: active.includes('TOKEN_API_CAPABILITY'),
     domXssEnabled: active.includes('DOM_XSS_BROWSER'),
   };
@@ -915,7 +920,7 @@ const adminConfigSchema = z.object({
   ssrfCallbackEnabled: z.boolean(),
   apiAuthzEnabled: z.boolean(),
   databaseMetadataEnabled: z.boolean(),
-  paymentIntegrityEnabled: z.boolean().optional(),
+  paymentPriceIntegrityEnabled: z.boolean().optional(),
   tokenCapabilityEnabled: z.boolean().optional(),
   domXssEnabled: z.boolean().optional(),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20).optional(),
@@ -951,6 +956,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
       ssrfCallbackEnabled: input.ssrfCallbackEnabled,
       apiAuthzEnabled: input.apiAuthzEnabled,
       databaseMetadataEnabled: input.databaseMetadataEnabled,
+      ...(input.paymentPriceIntegrityEnabled !== undefined ? { paymentPriceIntegrityEnabled: input.paymentPriceIntegrityEnabled } : {}),
       approvedScope: scope,
       ...(input.dbConnectionTimeoutMs ? { dbConnectionTimeoutMs: input.dbConnectionTimeoutMs } : {}),
       updatedById: user.id,
@@ -963,8 +969,8 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(updated.ssrfCallbackEnabled ? ['SSRF_CALLBACK_SAFE'] : []),
     ...(updated.apiAuthzEnabled ? ['API_SECURITY'] : []),
     ...(updated.databaseMetadataEnabled ? ['DATABASE_METADATA'] : []),
+    ...(updated.paymentPriceIntegrityEnabled ? ['PAYMENT_PRICE_INTEGRITY'] : []),
     // Tags without a config column: take the submitted flag, else keep the current state.
-    ...(input.paymentIntegrityEnabled ?? extraModuleFlags(found).paymentIntegrityEnabled ? ['PAYMENT_INTEGRITY'] : []),
     ...(input.tokenCapabilityEnabled ?? extraModuleFlags(found).tokenCapabilityEnabled ? ['TOKEN_API_CAPABILITY'] : []),
     ...(input.domXssEnabled ?? extraModuleFlags(found).domXssEnabled ? ['DOM_XSS_BROWSER'] : []),
   ];

@@ -344,13 +344,15 @@ export function startDeepScanWorker(): () => Promise<void> {
           });
         }
 
-        // 1c. Production-Safe Authenticated Payment & E-commerce Security Assessment
+        // 1c. Payment & Price Integrity Assessment (production-safe payment/checkout
+        // security engine) — gated behind the approved modules list, same as every
+        // other optional check (SQL injection, XSS, SSRF, API security, DB metadata).
         await flushProgress('api_assessment', 'COMPLETED');
         await flushProgress('payment_assessment', 'RUNNING');
-        if (!approvedModules.has('PAYMENT_INTEGRITY')) {
+        if (!approvedModules.has('PAYMENT_PRICE_INTEGRITY')) {
           moduleStatuses.push({
             module: 'PAYMENT_SECURITY_PRODUCTION',
-            label: 'Production Payment & Checkout Security',
+            label: 'Payment & Price Integrity Assessment',
             status: 'NOT_TESTED',
             summary: 'Not enabled in approved scope (Payment & Price Integrity tag not selected).',
             findingCount: 0,
@@ -378,16 +380,16 @@ export function startDeepScanWorker(): () => Promise<void> {
           paymentAssessment = paymentMeta;
           moduleStatuses.push({
             module: 'PAYMENT_SECURITY_PRODUCTION',
-            label: 'Production Payment & Checkout Security',
+            label: 'Payment & Price Integrity Assessment',
             status: paymentRes.circuitBreakerTripped ? 'ERROR' : 'COMPLETED',
             summary: paymentRes.summary,
             findingCount: paymentRes.findings.length,
           });
         } catch (err) {
-          const msg = err instanceof Error ? err.message.slice(0, 240) : 'Production payment assessment failed';
+          const msg = err instanceof Error ? err.message.slice(0, 240) : 'Payment & Price Integrity assessment failed';
           moduleStatuses.push({
             module: 'PAYMENT_SECURITY_PRODUCTION',
-            label: 'Production Payment & Checkout Security',
+            label: 'Payment & Price Integrity Assessment',
             status: 'ERROR',
             summary: msg,
             findingCount: 0,
