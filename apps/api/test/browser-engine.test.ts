@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runAutomatedBrowserAssessment } from '../src/modules/deep-scan-requests/browser-engine';
-import { renderAssessmentPdf } from '../src/modules/deep-scan-requests/pdf-report';
+import { buildReportHtml } from '../src/modules/deep-scan-requests/pdf-report';
 import type { ApiAuthzStoredConfig } from '../src/modules/deep-scan-requests/website-config';
 import { startLabSite } from './helpers';
 
@@ -74,7 +74,7 @@ describe('automated Playwright browser assessment engine', () => {
       const harText = JSON.stringify(res.sanitizedHar);
       expect(harText.includes('browserSecretSig')).toBe(false);
 
-      const pdf = renderAssessmentPdf({
+      const html = buildReportHtml({
         title: 'Browser Assessment PDF Test',
         generatedAt: new Date(),
         requestId: 'req-b1',
@@ -99,11 +99,10 @@ describe('automated Playwright browser assessment engine', () => {
         },
         findings: res.findings,
       });
-      const pdfText = pdf.bytes.toString('ascii');
-      expect(pdfText.includes('BROWSER & NETWORK ASSESSMENT')).toBe(true);
-      expect(pdfText.includes('/api/catalog')).toBe(true);
-      expect(pdfText.includes('Cleanup: VERIFIED')).toBe(true);
-      expect(pdfText.includes('browserSecretSig')).toBe(false);
+      expect(html.includes('Browser &amp; Network Assessment')).toBe(true);
+      expect(html.includes('/api/catalog')).toBe(true);
+      expect(html.includes('Cleanup Verified')).toBe(true);
+      expect(html.includes('browserSecretSig')).toBe(false);
     } finally {
       await site.close();
     }

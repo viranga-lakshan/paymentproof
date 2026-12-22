@@ -420,7 +420,7 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
   const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
     ? result.overallAssessmentStatus
     : run.status;
-  const report = renderAssessmentPdf({
+  const report = await renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
     requestId: run.requestId,
@@ -523,7 +523,7 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
   const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
     ? result.overallAssessmentStatus
     : run.status;
-  const report = renderAssessmentPdf({
+  const report = await renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
     requestId: run.requestId,
@@ -1426,7 +1426,7 @@ deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requi
   const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
     ? result.overallAssessmentStatus
     : run.status;
-  const report = renderAssessmentPdf({
+  const report = await renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
     requestId: run.requestId,

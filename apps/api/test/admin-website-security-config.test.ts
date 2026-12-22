@@ -172,11 +172,19 @@ describe('admin-controlled website security configuration & orchestration', () =
         const cbRow = await prisma.ssrfCallbackToken.findUniqueOrThrow({ where: { id: cbId } });
         expect(cbRow.hitCount).toBe(1);
 
+        // The PDF is now rendered as a real, compressed document via headless
+        // Chromium (see pdf-report.ts), so its section headings are no longer
+        // literal bytes in the file; that content is covered directly against
+        // the renderer's HTML output in pdf-report.test.ts. Here we verify the
+        // route actually serves a valid, non-trivial, correctly-hashed PDF for
+        // this specific completed run — i.e. that orchestration results really
+        // flow into report generation end-to-end.
         const pdfRes = await call(admin, 'get', `/api/v1/deep-scan-requests/runs/${queued.body.run.id}/report.pdf`).expect(200);
-        const pdfText = Buffer.isBuffer(pdfRes.body) ? pdfRes.body.toString('utf8') : String(pdfRes.text ?? '');
-        expect(pdfText).toContain('MODULE EXECUTION STATUS');
-        expect(pdfText).toContain('CONFIRMED VULNERABILITIES');
-        expect(pdfText).toContain('POTENTIAL VULNERABILITIES');
+        expect(pdfRes.headers['content-type']).toContain('application/pdf');
+        const pdfBytes: Buffer = Buffer.isBuffer(pdfRes.body) ? pdfRes.body : Buffer.from(String(pdfRes.text ?? ''), 'binary');
+        expect(pdfBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+        expect(pdfBytes.length).toBeGreaterThan(2_000);
+        expect(pdfRes.headers['x-report-sha256']).toBe(sha256Hex(pdfBytes));
       } finally {
         await stopWorker();
       }

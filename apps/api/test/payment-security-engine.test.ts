@@ -12,7 +12,7 @@ import {
 } from '../src/modules/deep-scan-requests/payment-security-engine';
 import { runReadOnlyApiAuthorizationChecks } from '../src/modules/deep-scan-requests/api-authz-live';
 import { runAutomatedBrowserAssessment, type SanitizedHarEntry } from '../src/modules/deep-scan-requests/browser-engine';
-import { renderAssessmentPdf } from '../src/modules/deep-scan-requests/pdf-report';
+import { buildReportHtml } from '../src/modules/deep-scan-requests/pdf-report';
 import { cookiesModule } from '../src/lib/scan-modules';
 import type { ApiAuthzStoredConfig } from '../src/modules/deep-scan-requests/website-config';
 import { startLabSite } from './helpers';
@@ -170,7 +170,7 @@ describe('authenticated production payment security engine', () => {
       expect(singleAccountApi.requestsSent).toBe(2);
       expect(singleAccountApi.findings.length).toBe(0);
 
-      const pdf = renderAssessmentPdf({
+      const html = buildReportHtml({
         title: 'Test Payment Assessment',
         generatedAt: new Date(),
         requestId: 'req-1',
@@ -182,11 +182,10 @@ describe('authenticated production payment security engine', () => {
         paymentAssessment: res,
         findings: res.findings,
       });
-      const pdfText = pdf.bytes.toString('ascii');
-      expect(pdfText.includes('PAYMENT & E-COMMERCE SECURITY ASSESSMENT')).toBe(true);
-      expect(pdfText.includes('Stripe, PayPal')).toBe(true);
-      expect(pdfText.includes('Evidence SHA-256:')).toBe(true);
-      expect(pdfText.includes('acct-a-cookie-secret')).toBe(false);
+      expect(html.includes('Payment &amp; Price Integrity Assessment')).toBe(true);
+      expect(html.includes('Stripe, PayPal')).toBe(true);
+      expect(html.includes('Evidence SHA-256')).toBe(true);
+      expect(html.includes('acct-a-cookie-secret')).toBe(false);
 
       // Verify DETECTION_INCOMPLETE when /v1/payment-routing/sources is present without explicit SDK
       const routingOnly = await runProductionPaymentSecurityAssessment({
@@ -356,7 +355,7 @@ describe('authenticated production payment security engine', () => {
     expect(res.testCoverage.paymentVerification.checked).toBe(true);
     expect(res.notTestedChecks.some((c) => c.check === 'Active Server-Side Price/Quantity Tampering Verification')).toBe(true);
 
-    const pdf = renderAssessmentPdf({
+    const html = buildReportHtml({
       title: 'HAR Evidence Payment PDF Test',
       generatedAt: new Date(),
       requestId: 'req-har-1',
@@ -368,11 +367,12 @@ describe('authenticated production payment security engine', () => {
       paymentAssessment: res,
       findings: res.findings,
     });
-    const pdfText = pdf.bytes.toString('ascii');
-    expect(pdfText).toContain('Payment & Price Integrity Test Coverage');
-    expect(pdfText).toContain('Server-Side Price Validation: CHECKED');
-    expect(pdfText).toContain('Sanitized Request Body:');
-    expect(pdfText).toContain('Test Environment: PRODUCTION');
+    expect(html).toContain('Payment &amp; Price Integrity Test Coverage');
+    expect(html).toContain('Server-Side Price Validation');
+    expect(html).toContain('CHECKED');
+    expect(html).toContain('Sanitized Request Body');
+    expect(html).toContain('Test Environment');
+    expect(html).toContain('PRODUCTION');
   });
 
   it('runs active price-validation checks against a synthetic lab site end-to-end through the browser engine', async () => {
