@@ -923,6 +923,13 @@ const adminConfigSchema = z.object({
   paymentPriceIntegrityEnabled: z.boolean().optional(),
   tokenCapabilityEnabled: z.boolean().optional(),
   domXssEnabled: z.boolean().optional(),
+  // Dedicated, admin-only, MFA-gated confirmation that this specific website
+  // is a non-production environment whose owner authorized active cart
+  // quantity/price/discount tampering probes. Setting this true is what also
+  // adds the PAYMENT_ACTIVE_TAMPERING module tag below; the worker separately
+  // re-checks this exact column (not just the module tag) before running any
+  // active probe.
+  activeTamperingAuthorized: z.boolean().optional(),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20).optional(),
   dbConnectionTimeoutMs: z.number().int().min(1000).max(15000).optional(),
   companyName: z.string().trim().min(2).max(200).optional(),
@@ -957,6 +964,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
       apiAuthzEnabled: input.apiAuthzEnabled,
       databaseMetadataEnabled: input.databaseMetadataEnabled,
       ...(input.paymentPriceIntegrityEnabled !== undefined ? { paymentPriceIntegrityEnabled: input.paymentPriceIntegrityEnabled } : {}),
+      ...(input.activeTamperingAuthorized !== undefined ? { activeTamperingAuthorized: input.activeTamperingAuthorized } : {}),
       approvedScope: scope,
       ...(input.dbConnectionTimeoutMs ? { dbConnectionTimeoutMs: input.dbConnectionTimeoutMs } : {}),
       updatedById: user.id,
@@ -970,6 +978,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(updated.apiAuthzEnabled ? ['API_SECURITY'] : []),
     ...(updated.databaseMetadataEnabled ? ['DATABASE_METADATA'] : []),
     ...(updated.paymentPriceIntegrityEnabled ? ['PAYMENT_PRICE_INTEGRITY'] : []),
+    ...(updated.activeTamperingAuthorized ? ['PAYMENT_ACTIVE_TAMPERING'] : []),
     // Tags without a config column: take the submitted flag, else keep the current state.
     ...(input.tokenCapabilityEnabled ?? extraModuleFlags(found).tokenCapabilityEnabled ? ['TOKEN_API_CAPABILITY'] : []),
     ...(input.domXssEnabled ?? extraModuleFlags(found).domXssEnabled ? ['DOM_XSS_BROWSER'] : []),

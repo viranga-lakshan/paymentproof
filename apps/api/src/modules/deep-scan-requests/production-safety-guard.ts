@@ -5,7 +5,16 @@ export type ProductionRequestClassification =
   | 'SAFE_READ'
   | 'REVIEW_REQUIRED'
   | 'BLOCKED_IN_PRODUCTION'
-  | 'UNKNOWN';
+  | 'UNKNOWN'
+  // A real state-changing request, sent only when every one of the following
+  // hold: the website's admin-reviewed authorization explicitly enabled the
+  // dedicated PAYMENT_ACTIVE_TAMPERING module (same approval workflow as every
+  // other module: documents received, manually reviewed, MFA-protected admin
+  // action), AND a human operator separately ticked a one-off confirmation
+  // that this specific website is a non-production environment where the
+  // owner authorized tampering requests. It is never implied by any other
+  // flag or environment heuristic.
+  | 'AUTHORIZED_ACTIVE_MUTATION';
 
 export interface SafetyDecision {
   classification: ProductionRequestClassification;
@@ -29,6 +38,9 @@ const PAYMENT_OR_STATE_KEYWORDS =
 
 const READ_ONLY_INDICATORS =
   /\/(health|status|version|openapi|swagger|api-docs|robots\.txt|sitemap\.xml|products?|catalog|categories|items?|search|graphql|me|profile|account|orders?|payments?|invoices?|cart)\b/i;
+
+/** The only paths an authorized active-tampering probe may ever mutate: pre-checkout cart/basket state. */
+const ACTIVE_TAMPERING_ALLOWED_PATH_RE = /\/(cart|basket|bag)s?(\/|\?|$)/i;
 
 /**
  * Classifies an HTTP request before it is sent to a live production target.
@@ -84,6 +96,36 @@ export function classifyProductionRequest(
         classification: 'SAFE_READ',
         allowed: true,
         reason: 'Bounded read-only GraphQL introspection/query check.',
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
+    if (upperMethod === 'POST' && options.purpose === 'authorized_staging_cart_tampering') {
+      // Hard floor, independent of any caller-supplied authorization: never
+      // treated as allowed if the path touches checkout/payment/webhook/order
+      // finalization keywords, however this request was authorized upstream.
+      if (PAYMENT_OR_STATE_KEYWORDS.test(combined) || BLOCKED_PATH_OR_QUERY.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Active tampering is never permitted against checkout, payment, webhook, refund or order-finalization endpoints, regardless of authorization.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      if (!ACTIVE_TAMPERING_ALLOWED_PATH_RE.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Active tampering probes are restricted to pre-checkout cart/basket endpoints only.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'AUTHORIZED_ACTIVE_MUTATION',
+        allowed: true,
+        reason: 'Admin-approved PAYMENT_ACTIVE_TAMPERING module with explicit per-website non-production authorization; restricted to a pre-checkout cart/basket endpoint.',
         endpoint: pathname,
         method: upperMethod,
       };

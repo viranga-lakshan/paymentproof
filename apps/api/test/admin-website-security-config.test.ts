@@ -222,6 +222,39 @@ describe('admin-controlled website security configuration & orchestration', () =
     expect(after).toContain('DOM_XSS_BROWSER');
   }, 45_000);
 
+  it('gates PAYMENT_ACTIVE_TAMPERING behind the dedicated activeTamperingAuthorized confirmation, not just a checkbox', async () => {
+    const admin = await signupWithOrg('Active Tampering Toggle Org');
+    await enableMfa(admin);
+    await prisma.user.update({ where: { id: admin.userId! }, data: { platformRole: 'SUPER_ADMIN' } });
+    const reqRecord = await createApprovedScanRequest(admin, {
+      websiteUrl: 'https://tampering-tags.example.test',
+      approvedModules: ['PASSIVE_WEBSITE_SCAN'],
+    });
+    const base = { sqlInjectionEnabled: false, xssReflectionEnabled: false, ssrfCallbackEnabled: false, apiAuthzEnabled: false, databaseMetadataEnabled: false };
+    const url = `/api/v1/deep-scan-requests/admin/${reqRecord.id}/config`;
+    const modulesOf = async () => ((await prisma.deepScanRequest.findUnique({ where: { id: reqRecord.id } }))!.approvedModules as string[]);
+
+    // Default: never on.
+    const initial = await call(admin, 'get', url).expect(200);
+    expect(initial.body.config.activeTamperingAuthorized).toBe(false);
+    expect(await modulesOf()).not.toContain('PAYMENT_ACTIVE_TAMPERING');
+
+    const enabled = await call(admin, 'put', url, { ...base, activeTamperingAuthorized: true }).expect(200);
+    expect(enabled.body.config).toMatchObject({ activeTamperingAuthorized: true });
+    expect(await modulesOf()).toContain('PAYMENT_ACTIVE_TAMPERING');
+
+    // A later save that omits the flag must not silently drop it.
+    await call(admin, 'put', url, { ...base, sqlInjectionEnabled: true }).expect(200);
+    expect(await modulesOf()).toEqual(expect.arrayContaining(['PAYMENT_ACTIVE_TAMPERING', 'SQL_INJECTION_SAFE']));
+
+    // Explicit false removes the tag and the stored confirmation.
+    await call(admin, 'put', url, { ...base, activeTamperingAuthorized: false }).expect(200);
+    const after = await modulesOf();
+    expect(after).not.toContain('PAYMENT_ACTIVE_TAMPERING');
+    const readAfter = await call(admin, 'get', url).expect(200);
+    expect(readAfter.body.config.activeTamperingAuthorized).toBe(false);
+  }, 45_000);
+
   it('auto signs in for SESSION_LOGIN sites instead of requiring a manually pasted token', async () => {
     const admin = await signupWithOrg('Auto Login Org');
     await enableMfa(admin);

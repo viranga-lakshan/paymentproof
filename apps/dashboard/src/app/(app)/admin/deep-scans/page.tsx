@@ -20,6 +20,7 @@ type MaskedConfig = {
   apiAuthzEnabled: boolean;
   databaseMetadataEnabled: boolean;
   paymentPriceIntegrityEnabled?: boolean;
+  activeTamperingAuthorized?: boolean;
   tokenCapabilityEnabled?: boolean;
   domXssEnabled?: boolean;
   approvedScope: string[];
@@ -172,7 +173,7 @@ type ReviewItem = {
   } | null;
 };
 
-const EXECUTABLE_MODULES = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'];
+const EXECUTABLE_MODULES = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER', 'PAYMENT_ACTIVE_TAMPERING'];
 
 const MODULE_LABELS: Record<string, string> = {
   PASSIVE_WEBSITE_SCAN: 'Passive website scan',
@@ -184,6 +185,7 @@ const MODULE_LABELS: Record<string, string> = {
   PAYMENT_PRICE_INTEGRITY: 'Payment & Price Integrity Assessment',
   TOKEN_API_CAPABILITY: 'Token / API capability sweep',
   DOM_XSS_BROWSER: 'Browser DOM-based XSS detection',
+  PAYMENT_ACTIVE_TAMPERING: 'Active cart tampering (state-changing, staging only)',
   AUTHENTICATION: 'Authentication (not implemented)',
   CONFIGURATION: 'Backend configuration (not implemented)',
   TLS_HEADERS: 'TLS and headers (covered by passive scan)',
@@ -198,6 +200,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [apiAuthzEnabled, setApiAuthzEnabled] = React.useState(cfg?.apiAuthzEnabled ?? false);
   const [databaseMetadataEnabled, setDatabaseMetadataEnabled] = React.useState(cfg?.databaseMetadataEnabled ?? false);
   const [paymentPriceIntegrityEnabled, setPaymentPriceIntegrityEnabled] = React.useState(cfg?.paymentPriceIntegrityEnabled ?? false);
+  const [activeTamperingAuthorized, setActiveTamperingAuthorized] = React.useState(cfg?.activeTamperingAuthorized ?? false);
   const [tokenCapabilityEnabled, setTokenCapabilityEnabled] = React.useState(cfg?.tokenCapabilityEnabled ?? false);
   const [domXssEnabled, setDomXssEnabled] = React.useState(cfg?.domXssEnabled ?? false);
   const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
@@ -246,6 +249,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     setApiAuthzEnabled(cfg.apiAuthzEnabled);
     setDatabaseMetadataEnabled(cfg.databaseMetadataEnabled);
     setPaymentPriceIntegrityEnabled(cfg.paymentPriceIntegrityEnabled ?? false);
+    setActiveTamperingAuthorized(cfg.activeTamperingAuthorized ?? false);
     setTokenCapabilityEnabled(cfg.tokenCapabilityEnabled ?? false);
     setDomXssEnabled(cfg.domXssEnabled ?? false);
     setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
@@ -301,6 +305,7 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           apiAuthzEnabled,
           databaseMetadataEnabled,
           paymentPriceIntegrityEnabled,
+          activeTamperingAuthorized,
           tokenCapabilityEnabled,
           domXssEnabled,
           approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
@@ -488,6 +493,18 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={paymentPriceIntegrityEnabled} onChange={(e) => setPaymentPriceIntegrityEnabled(e.target.checked)} /> Payment &amp; Price Integrity Assessment</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={tokenCapabilityEnabled} onChange={(e) => setTokenCapabilityEnabled(e.target.checked)} /> Token / API Capability Sweep</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={domXssEnabled} onChange={(e) => setDomXssEnabled(e.target.checked)} /> Browser DOM-based XSS Detection</label>
+          </div>
+          <div className="space-y-1 rounded-md border border-amber-600/40 bg-amber-950/20 p-2">
+            <label className="flex items-center gap-2 text-xs font-medium text-amber-200">
+              <input type="checkbox" checked={activeTamperingAuthorized} onChange={(e) => setActiveTamperingAuthorized(e.target.checked)} />
+              Active Cart Tampering Authorized
+            </label>
+            <p className="text-[11px] leading-snug text-amber-200/80">
+              State-changing. Only enable this if you have personally confirmed, with the website owner, that <strong>{item.websiteHost}</strong> is a
+              non-production environment and that active quantity/price/discount tampering requests are authorized here. The probe is restricted to
+              pre-checkout cart/basket endpoints and never touches checkout, payment, webhook, refund, or order-finalization paths regardless of this
+              setting.
+            </p>
           </div>
           <div className="grid gap-2 md:grid-cols-2">
             <Field id={`${item.id}-cfg-company`} label="Company name"><Input value={editCompanyName} onChange={(e) => setEditCompanyName(e.target.value)} /></Field>

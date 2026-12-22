@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   captureSanitizedBody,
+  classifyProductionRequest,
   isValidLuhn,
   looksLikeCardNumber,
   looksLikeCvv,
@@ -121,5 +122,39 @@ describe('redaction and HTTP evidence body-capture utilities', () => {
 
     expect(captureSanitizedBody(null, 'application/json').captured).toBe(false);
     expect(captureSanitizedBody('', 'application/json').captured).toBe(false);
+  });
+
+  it('only authorizes active-tampering POSTs to cart/basket paths, and never checkout/payment/webhook paths regardless of purpose', () => {
+    const opts = { purpose: 'authorized_staging_cart_tampering' as const };
+
+    const cartDecision = classifyProductionRequest('https://shop.example.test/api/cart/items', 'POST', opts);
+    expect(cartDecision.classification).toBe('AUTHORIZED_ACTIVE_MUTATION');
+    expect(cartDecision.allowed).toBe(true);
+
+    const basketDecision = classifyProductionRequest('https://shop.example.test/api/basket', 'POST', opts);
+    expect(basketDecision.classification).toBe('AUTHORIZED_ACTIVE_MUTATION');
+    expect(basketDecision.allowed).toBe(true);
+
+    // Hard floor: checkout/payment/webhook/refund paths stay blocked even with the authorized purpose.
+    for (const path of ['/api/checkout/submit', '/api/payment/charge', '/api/webhook/stripe', '/api/cart/refund']) {
+      const decision = classifyProductionRequest(`https://shop.example.test${path}`, 'POST', opts);
+      expect(decision.classification).toBe('BLOCKED_IN_PRODUCTION');
+      expect(decision.allowed).toBe(false);
+    }
+
+    // Non-cart paths are blocked too, even without any payment keyword.
+    const otherDecision = classifyProductionRequest('https://shop.example.test/api/profile', 'POST', opts);
+    expect(otherDecision.classification).toBe('BLOCKED_IN_PRODUCTION');
+    expect(otherDecision.allowed).toBe(false);
+
+    // Without the purpose option, the same cart POST is blocked like any other mutation.
+    const unauthorized = classifyProductionRequest('https://shop.example.test/api/cart/items', 'POST');
+    expect(unauthorized.classification).toBe('BLOCKED_IN_PRODUCTION');
+    expect(unauthorized.allowed).toBe(false);
+
+    // Only POST is ever authorized through this purpose; other mutating methods stay blocked.
+    const putDecision = classifyProductionRequest('https://shop.example.test/api/cart/items', 'PUT', opts);
+    expect(putDecision.classification).toBe('BLOCKED_IN_PRODUCTION');
+    expect(putDecision.allowed).toBe(false);
   });
 });

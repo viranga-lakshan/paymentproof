@@ -47,6 +47,57 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       'Recompute subtotal, discounts, tax and grand total on the server for every cart mutation and before charging. Treat any client-submitted total as display-only and validate it against the server figure.',
   },
+  PAYMENT_ACTIVE_QUANTITY_TAMPERING_ACCEPTED: {
+    cwe: 'CWE-20: Improper Input Validation',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'An authorized active probe resent a real cart request with quantity set to a negative/invalid value, and the server accepted and reflected it. An attacker can exploit this to receive refunds/credits on checkout, invert totals, or bypass stock and pricing logic that assumes quantity is positive.',
+    developerRemediation:
+      'Validate quantity server-side as a positive integer within a sane bound on every cart mutation, independent of any client-submitted value, and reject the request outright if it fails validation.',
+  },
+  PAYMENT_ACTIVE_QUANTITY_TAMPERING_REJECTED: {
+    cwe: 'CWE-20: Improper Input Validation',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'An authorized active probe resent a cart request with an invalid quantity; the server did not accept or reflect the tampered value in this probe, which is the expected, secure behavior.',
+    developerRemediation:
+      'No action required from this probe alone; continue to validate quantity server-side on every code path that accepts it.',
+  },
+  PAYMENT_ACTIVE_PRICE_TAMPERING_ACCEPTED: {
+    cwe: 'CWE-602: Client-Side Enforcement of Server-Side Security',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'An authorized active probe resent a real cart request with its unit price field lowered to a near-zero value, and the server accepted and reflected it. An attacker can buy goods for a price they choose.',
+    developerRemediation:
+      'Never accept unit price from the client. Recompute every monetary value server-side from authoritative catalog records on every cart mutation, and reject requests carrying a client-supplied price.',
+  },
+  PAYMENT_ACTIVE_PRICE_TAMPERING_REJECTED: {
+    cwe: 'CWE-602: Client-Side Enforcement of Server-Side Security',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'An authorized active probe resent a cart request with a tampered unit price; the server did not accept or reflect the tampered value in this probe, which is the expected, secure behavior.',
+    developerRemediation:
+      'No action required from this probe alone; continue to recompute price server-side on every code path that accepts it.',
+  },
+  PAYMENT_ACTIVE_DISCOUNT_TAMPERING_ACCEPTED: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'An authorized active probe resent a real cart request with its discount amount inflated far beyond any legitimate coupon value, and the server accepted and reflected it. An attacker can forge arbitrary discounts to drive the payable total to near zero.',
+    developerRemediation:
+      'Validate and apply every discount server-side against authoritative promotion records with sane bounds, and reject a cart mutation whose discount exceeds what a valid coupon/promotion allows.',
+  },
+  PAYMENT_ACTIVE_DISCOUNT_TAMPERING_REJECTED: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'An authorized active probe resent a cart request with an inflated discount amount; the server did not accept or reflect the tampered value in this probe, which is the expected, secure behavior.',
+    developerRemediation:
+      'No action required from this probe alone; continue to validate discount amounts server-side on every code path that accepts them.',
+  },
   PAYMENT_CART_DISCOUNT_CALCULATION_MISMATCH: {
     cwe: 'CWE-840: Business Logic Errors',
     owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',

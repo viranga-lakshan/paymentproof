@@ -411,4 +411,101 @@ describe('authenticated production payment security engine', () => {
       await site.close();
     }
   }, 25_000);
+
+  it('runs authorized active cart tampering only when activeTamperingAuthorized is true, and confirms CONFIRMED vs rejected outcomes', async () => {
+    const cartHar = (url: string): SanitizedHarEntry => ({
+      url,
+      method: 'POST',
+      resourceType: 'fetch',
+      status: 200,
+      contentType: 'application/json',
+      durationMs: 5,
+      sanitizedRequestHeaders: {},
+      sanitizedResponseHeaders: {},
+      responseExcerpt: '',
+      sanitizedRequestBody: JSON.stringify({ sku: 'widget-1', quantity: 2, unitPrice: 25 }),
+      sanitizedResponseBody: JSON.stringify({ sku: 'widget-1', quantity: 2, unitPrice: 25, accepted: true }),
+      requestBodyCaptured: true,
+      responseBodyCaptured: true,
+      bodyTruncated: false,
+      redactionApplied: true,
+    });
+
+    // Vulnerable lab site: blindly echoes back whatever quantity/unitPrice it is sent.
+    const vulnerableSite = await startLabSite((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(raw || '{}');
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ...parsed, accepted: true }));
+      });
+    });
+
+    // Safe lab site: always recomputes from its own catalog, never reflects the submitted values.
+    const safeSite = await startLabSite((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({ sku: 'widget-1', quantity: 2, unitPrice: 25, accepted: true }),
+        );
+      });
+    });
+
+    try {
+      // Not authorized: no active probes are attempted at all.
+      const notAuthorized = await runProductionPaymentSecurityAssessment({
+        scanId: 'scan-active-tampering-unauthorized',
+        targetUrl: vulnerableSite.url,
+        policy: { allowedHostPatterns: ['127.0.0.1'], allowPrivateNetworks: true },
+        harEvidence: [cartHar(`${vulnerableSite.url}/api/cart/items`)],
+      });
+      expect(notAuthorized.requestsSent).toBe(0);
+      expect(notAuthorized.findings.some((f) => String(f.code).startsWith('PAYMENT_ACTIVE_'))).toBe(false);
+      expect(notAuthorized.notTestedChecks.some((c) => c.check === 'Active Server-Side Price/Quantity Tampering Verification')).toBe(true);
+
+      // Authorized against the vulnerable site: server reflects the tampered values back -> CONFIRMED.
+      const vulnerableRes = await runProductionPaymentSecurityAssessment({
+        scanId: 'scan-active-tampering-vulnerable',
+        targetUrl: vulnerableSite.url,
+        policy: { allowedHostPatterns: ['127.0.0.1'], allowPrivateNetworks: true },
+        harEvidence: [cartHar(`${vulnerableSite.url}/api/cart/items`)],
+        activeTamperingAuthorized: true,
+      });
+      expect(vulnerableRes.testEnvironment).toBe('AUTHORIZED_STAGING');
+      expect(vulnerableRes.requestsSent).toBeGreaterThan(0);
+      expect(vulnerableRes.findings.some((f) => f.code === 'PAYMENT_ACTIVE_QUANTITY_TAMPERING_ACCEPTED')).toBe(true);
+      expect(vulnerableRes.findings.some((f) => f.code === 'PAYMENT_ACTIVE_PRICE_TAMPERING_ACCEPTED')).toBe(true);
+      const confirmedFinding = vulnerableRes.findings.find((f) => f.code === 'PAYMENT_ACTIVE_QUANTITY_TAMPERING_ACCEPTED')!;
+      expect(confirmedFinding.classification).toBe('CONFIRMED');
+      expect(confirmedFinding.severity).toBe('CRITICAL');
+
+      // Authorized against the safe site: tampered values are never reflected -> REJECTED, not CONFIRMED.
+      const safeRes = await runProductionPaymentSecurityAssessment({
+        scanId: 'scan-active-tampering-safe',
+        targetUrl: safeSite.url,
+        policy: { allowedHostPatterns: ['127.0.0.1'], allowPrivateNetworks: true },
+        harEvidence: [cartHar(`${safeSite.url}/api/cart/items`)],
+        activeTamperingAuthorized: true,
+      });
+      expect(safeRes.requestsSent).toBeGreaterThan(0);
+      expect(safeRes.findings.some((f) => f.code === 'PAYMENT_ACTIVE_QUANTITY_TAMPERING_ACCEPTED')).toBe(false);
+      expect(safeRes.findings.some((f) => f.code === 'PAYMENT_ACTIVE_QUANTITY_TAMPERING_REJECTED')).toBe(true);
+      expect(safeRes.findings.find((f) => f.code === 'PAYMENT_ACTIVE_QUANTITY_TAMPERING_REJECTED')!.classification).toBe('INFORMATIONAL');
+
+      // Checkout/payment endpoints are never touched by active tampering, authorized or not.
+      const checkoutHar = cartHar(`${vulnerableSite.url}/api/checkout`);
+      const checkoutRes = await runProductionPaymentSecurityAssessment({
+        scanId: 'scan-active-tampering-checkout-blocked',
+        targetUrl: vulnerableSite.url,
+        policy: { allowedHostPatterns: ['127.0.0.1'], allowPrivateNetworks: true },
+        harEvidence: [checkoutHar],
+        activeTamperingAuthorized: true,
+      });
+      expect(checkoutRes.findings.some((f) => String(f.code).startsWith('PAYMENT_ACTIVE_'))).toBe(false);
+    } finally {
+      await vulnerableSite.close();
+      await safeSite.close();
+    }
+  }, 30_000);
 });

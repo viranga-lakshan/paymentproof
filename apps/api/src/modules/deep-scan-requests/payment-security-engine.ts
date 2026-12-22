@@ -27,7 +27,7 @@ export interface EvidenceRecord {
   bodyExcerpt: string;
   sanitizedRequestBody?: string;
   sanitizedResponseBody?: string;
-  testEnvironment: 'LOCAL_LAB' | 'PRODUCTION';
+  testEnvironment: 'LOCAL_LAB' | 'PRODUCTION' | 'AUTHORIZED_STAGING';
   authContext: 'UNAUTHENTICATED' | 'ACCOUNT_A' | 'ACCOUNT_A_AND_B' | 'PASSIVE_OBSERVATION';
   testDescription: string;
   expectedBehavior: string;
@@ -69,7 +69,7 @@ export interface PaymentIntegrityTestCoverage {
 
 export interface PaymentSecurityAssessmentResult {
   productionOnlyMode: boolean;
-  testEnvironment: 'LOCAL_LAB' | 'PRODUCTION';
+  testEnvironment: 'LOCAL_LAB' | 'PRODUCTION' | 'AUTHORIZED_STAGING';
   authContextUsed: string;
   providerDetectionStatus: ProviderDetectionStatus;
   providersDetected: string[];
@@ -339,6 +339,182 @@ function findKeysByPattern(payload: unknown, pattern: RegExp, depth = 0, acc: st
   return acc;
 }
 
+const CART_TAMPERING_FIELD_PATTERNS = {
+  quantity: /^(quantity|qty|count)$/i,
+  price: /^(unitPrice|unit_price|price|amount)$/i,
+  discount: /^(discount|discountAmount|discount_amount|couponAmount|coupon_value|couponValue)$/i,
+};
+
+function findNumericField(body: Record<string, unknown>, pattern: RegExp): string | null {
+  for (const key of Object.keys(body)) {
+    if (pattern.test(key) && typeof body[key] === 'number') return key;
+  }
+  return null;
+}
+
+/** True if a tampered numeric value is echoed back anywhere in the (parsed) response JSON. */
+function tamperedValueReflected(value: unknown, tampered: number, depth = 0): boolean {
+  if (depth > 4 || !value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((item) => tamperedValueReflected(item, tampered, depth + 1));
+  for (const v of Object.values(value as Record<string, unknown>)) {
+    if (typeof v === 'number' && Math.abs(v - tampered) < 0.001) return true;
+    if (v && typeof v === 'object' && tamperedValueReflected(v, tampered, depth + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * Authorized active cart-tampering probes: resends an already-observed
+ * cart/basket POST request with a numeric quantity, unit price, or discount
+ * field changed to a clearly-invalid attacker value (negative quantity,
+ * near-zero price, grossly inflated discount), and checks whether the
+ * server's response reflects the tampered value back.
+ *
+ * This function performs real, state-changing HTTP requests. The caller
+ * (runProductionPaymentSecurityAssessment) only invokes it when
+ * activeTamperingAuthorized is true, which worker.ts derives from two
+ * independent, admin-reviewed, per-website values: the separately-approved
+ * PAYMENT_ACTIVE_TAMPERING module, and a dedicated human confirmation flag
+ * that the website is a non-production environment whose owner authorized
+ * this. ProductionSafetyGuard additionally enforces, as a hard floor
+ * independent of that authorization, that only pre-checkout cart/basket
+ * endpoints are ever touched — checkout, payment, webhook, refund and
+ * order-finalization paths remain permanently blocked here.
+ */
+async function runActiveCartTamperingChecks(opts: {
+  scanId: string;
+  targetUrl: string;
+  policy: NetworkPolicy;
+  harEvidence: SanitizedHarEntry[];
+  authConfig?: ApiAuthzStoredConfig | null;
+  breaker: ProductionCircuitBreaker;
+}): Promise<{
+  findings: PaymentSecurityAssessmentResult['findings'];
+  requestsSent: number;
+  safetyDecisions: PaymentSecurityAssessmentResult['safetyDecisions'];
+  notTestedChecks: Array<{ check: string; reason: string }>;
+}> {
+  const findings: PaymentSecurityAssessmentResult['findings'] = [];
+  const safetyDecisions: PaymentSecurityAssessmentResult['safetyDecisions'] = [];
+  const notTestedChecks: Array<{ check: string; reason: string }> = [];
+  let requestsSent = 0;
+  let attemptedAny = false;
+
+  const candidates = opts.harEvidence
+    .filter((har) => har.method.toUpperCase() === 'POST' && !har.blockedByGuard && har.requestBodyCaptured && har.sanitizedRequestBody)
+    .slice(0, 10);
+
+  for (const har of candidates) {
+    if (opts.breaker.isTripped()) break;
+    let parsedBody: unknown;
+    try {
+      parsedBody = JSON.parse(har.sanitizedRequestBody!);
+    } catch {
+      continue;
+    }
+    if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) continue;
+    const body = parsedBody as Record<string, unknown>;
+
+    const decision = classifyProductionRequest(har.url, 'POST', { purpose: 'authorized_staging_cart_tampering' });
+    safetyDecisions.push({ endpoint: decision.endpoint, method: 'POST', classification: decision.classification, allowed: decision.allowed, reason: decision.reason });
+    if (!decision.allowed) continue;
+
+    const qtyKey = findNumericField(body, CART_TAMPERING_FIELD_PATTERNS.quantity);
+    const priceKey = findNumericField(body, CART_TAMPERING_FIELD_PATTERNS.price);
+    const discountKey = findNumericField(body, CART_TAMPERING_FIELD_PATTERNS.discount);
+    const probes: Array<{ field: string; original: number; tampered: number; code: string; label: string }> = [];
+    if (qtyKey) probes.push({ field: qtyKey, original: Number(body[qtyKey]), tampered: -1, code: 'PAYMENT_ACTIVE_QUANTITY_TAMPERING', label: 'quantity' });
+    if (priceKey) probes.push({ field: priceKey, original: Number(body[priceKey]), tampered: 0.01, code: 'PAYMENT_ACTIVE_PRICE_TAMPERING', label: 'unit price' });
+    if (discountKey) probes.push({ field: discountKey, original: Number(body[discountKey]), tampered: Number(body[discountKey] ?? 0) + 100_000, code: 'PAYMENT_ACTIVE_DISCOUNT_TAMPERING', label: 'discount amount' });
+
+    for (const probe of probes.slice(0, 2)) {
+      if (opts.breaker.isTripped()) break;
+      attemptedAny = true;
+      const tamperedBody = { ...body, [probe.field]: probe.tampered };
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (opts.authConfig) Object.assign(headers, buildAuthHeadersForIdentity(opts.authConfig, 'A'));
+
+      let status: number;
+      let responseText: string;
+      try {
+        const res = await safeFetch(har.url, opts.policy, { method: 'POST', headers, body: JSON.stringify(tamperedBody), timeoutMs: 10_000 });
+        requestsSent += 1;
+        opts.breaker.recordResponse(res.status);
+        status = res.status;
+        responseText = res.body.toString('utf8');
+      } catch {
+        opts.breaker.recordFailure();
+        continue;
+      }
+
+      let responseJson: unknown = null;
+      try { responseJson = JSON.parse(responseText); } catch { /* non-JSON response: reflection check below yields false */ }
+      const accepted = status >= 200 && status < 300 && tamperedValueReflected(responseJson, probe.tampered);
+
+      const id = randomUUID();
+      const sanitizedTamperedBody = redactSensitiveText(JSON.stringify(tamperedBody));
+      const evidenceRecord = buildEvidenceRecord({
+        findingId: id,
+        scanId: opts.scanId,
+        targetUrl: opts.targetUrl,
+        endpoint: new URL(har.url, opts.targetUrl).pathname,
+        httpMethod: 'POST',
+        httpStatusCode: status,
+        sanitizedRequest: `POST ${har.url}`,
+        sanitizedResponse: `HTTP ${status}`,
+        relevantHeaders: {},
+        bodyExcerpt: sanitizedTamperedBody.slice(0, 300),
+        sanitizedRequestBody: sanitizedTamperedBody,
+        sanitizedResponseBody: redactSensitiveText(responseText).slice(0, 2000),
+        authContext: opts.authConfig ? 'ACCOUNT_A' : 'PASSIVE_OBSERVATION',
+        testDescription: `Authorized active tampering probe: resent an observed cart request with ${probe.label} changed from ${probe.original} to ${probe.tampered}.`,
+        expectedBehavior: `The server recomputes ${probe.label} from its own authoritative records and ignores or rejects the client-submitted value.`,
+        actualBehavior: accepted
+          ? `The server returned HTTP ${status} and reflected the tampered ${probe.label} (${probe.tampered}) back in its response.`
+          : `The server returned HTTP ${status}; the tampered ${probe.label} was not reflected or accepted.`,
+        securityImpact: accepted
+          ? `Confirmed: the server accepts a client-submitted ${probe.label}, letting an attacker directly manipulate cart economics.`
+          : 'No acceptance of the tampered value was observed in this probe.',
+        reproductionSteps: `Resend POST ${har.url} with "${probe.field}": ${probe.tampered} in the JSON body and compare the response's ${probe.label}-equivalent field(s).`,
+        confidence: 'HIGH',
+        classification: accepted ? 'CONFIRMED' : 'INFORMATIONAL',
+        testEnvironment: 'AUTHORIZED_STAGING',
+      });
+
+      findings.push({
+        id,
+        code: accepted ? `${probe.code}_ACCEPTED` : `${probe.code}_REJECTED`,
+        title: accepted ? `Server accepted a tampered ${probe.label} on a cart endpoint` : `Server rejected a tampered ${probe.label} on a cart endpoint`,
+        severity: accepted ? 'CRITICAL' : 'INFORMATIONAL',
+        confidence: 'HIGH',
+        classification: accepted ? 'CONFIRMED' : 'INFORMATIONAL',
+        verificationStatus: accepted ? 'CONFIRMED' : 'INFORMATIONAL',
+        endpoint: new URL(har.url, opts.targetUrl).pathname,
+        method: 'POST',
+        description: accepted
+          ? `An authorized active probe changed ${probe.label} from ${probe.original} to ${probe.tampered} on a cart request; the server's response reflected the tampered value.`
+          : `An authorized active probe changed ${probe.label} from ${probe.original} to ${probe.tampered} on a cart request; the server did not accept or reflect the tampered value.`,
+        technicalImpact: accepted
+          ? `An attacker can submit an arbitrary ${probe.label} and have the server honor it, directly changing what is charged or how many items are fulfilled.`
+          : 'No impact observed in this probe; the server appears to enforce its own value for this field.',
+        reproduction: `POST ${har.url} with "${probe.field}": ${probe.tampered} (authorized staging target only) and inspect the response.`,
+        recommendation: `Recompute ${probe.label} server-side from authoritative catalog/cart records on every mutation; never trust a client-submitted value for it.`,
+        evidence: { field: probe.field, originalValue: probe.original, tamperedValue: probe.tampered, accepted },
+        evidenceRecord,
+      });
+    }
+  }
+
+  if (!attemptedAny) {
+    notTestedChecks.push({
+      check: 'Active Cart Quantity/Price/Discount Tampering',
+      reason: 'Authorized for this website, but no eligible cart/basket POST request with a numeric quantity/price/discount field was observed to tamper with (or ProductionSafetyGuard rejected every candidate endpoint — checkout/payment/webhook/order-finalization endpoints are never touched).',
+    });
+  }
+
+  return { findings, requestsSent, safetyDecisions, notTestedChecks };
+}
+
 /**
  * Production-safe Authenticated Payment & E-commerce Security Assessment Engine.
  * Strictly read-only: blocks checkout submissions, payment captures, refunds,
@@ -354,6 +530,17 @@ export async function runProductionPaymentSecurityAssessment(input: {
   authConfig?: ApiAuthzStoredConfig | null;
   /** Sanitized browser HAR entries (request/response bodies already redacted at capture time). */
   harEvidence?: SanitizedHarEntry[];
+  /**
+   * Unlocks active cart/quantity/discount tampering probes (see
+   * runActiveCartTamperingChecks). Must be true only when BOTH: the website's
+   * admin-reviewed authorization explicitly approved the separate
+   * PAYMENT_ACTIVE_TAMPERING module, AND a human operator separately
+   * confirmed, per website, that it is a non-production environment whose
+   * owner authorized active tampering requests. The caller (worker.ts) is
+   * responsible for deriving this from those two stored, admin-set values —
+   * this function never infers it from the target's network reachability.
+   */
+  activeTamperingAuthorized?: boolean;
 }): Promise<PaymentSecurityAssessmentResult> {
   const base = new URL(input.targetUrl);
   const breaker = new ProductionCircuitBreaker(4);
@@ -361,9 +548,18 @@ export async function runProductionPaymentSecurityAssessment(input: {
   const allPaths = [...new Set([...paths, ...(input.discoveredEndpoints ?? [])])];
   const harEvidence = input.harEvidence ?? [];
   // "Lab" targets (explicit admin allow-listed, off by default) permit safe
-  // synthetic staging testing; everything else is treated as production, where
-  // active price/payment tampering is never attempted (see notTestedChecks).
-  const testEnvironment: 'LOCAL_LAB' | 'PRODUCTION' = input.policy.allowPrivateNetworks ? 'LOCAL_LAB' : 'PRODUCTION';
+  // synthetic staging testing; everything else defaults to PRODUCTION, where
+  // active tampering is never attempted (see notTestedChecks) unless
+  // activeTamperingAuthorized is explicitly true, in which case the label
+  // becomes AUTHORIZED_STAGING and the separate, narrowly-scoped active
+  // cart-tampering probes below are unlocked. The two flags are independent:
+  // a private-network lab target can also carry an explicit tampering
+  // authorization (e.g. integration tests against localhost).
+  const testEnvironment: 'LOCAL_LAB' | 'PRODUCTION' | 'AUTHORIZED_STAGING' = input.activeTamperingAuthorized
+    ? 'AUTHORIZED_STAGING'
+    : input.policy.allowPrivateNetworks
+      ? 'LOCAL_LAB'
+      : 'PRODUCTION';
 
   const providersDetected = [
     ...new Set([
@@ -991,16 +1187,33 @@ export async function runProductionPaymentSecurityAssessment(input: {
     }
   }
 
-  notTestedChecks.push({
-    check: 'Active Server-Side Price/Quantity Tampering Verification',
-    reason:
-      testEnvironment === 'PRODUCTION'
-        ? 'Submitting a manipulated price/quantity value is a mutating request; ProductionSafetyGuard blocks all mutating requests in production to avoid creating real orders or financial side effects. Only passive price-field presence and arithmetic consistency were checked.'
-        : 'No admin-approved synthetic test product/order contract is configured for this lab target; active tampering requires a documented, explicitly-approved API contract and is not attempted generically.',
-  });
+  if (testEnvironment === 'AUTHORIZED_STAGING') {
+    const activeResult = await runActiveCartTamperingChecks({
+      scanId: input.scanId,
+      targetUrl: input.targetUrl,
+      policy: input.policy,
+      harEvidence,
+      authConfig: input.authConfig,
+      breaker,
+    });
+    findings.push(...activeResult.findings);
+    requestsSent += activeResult.requestsSent;
+    safetyDecisions.push(...activeResult.safetyDecisions);
+    notTestedChecks.push(...activeResult.notTestedChecks);
+  } else {
+    notTestedChecks.push({
+      check: 'Active Server-Side Price/Quantity Tampering Verification',
+      reason:
+        testEnvironment === 'PRODUCTION'
+          ? 'Submitting a manipulated price/quantity value is a mutating request; ProductionSafetyGuard blocks all mutating requests in production to avoid creating real orders or financial side effects. Only passive price-field presence and arithmetic consistency were checked.'
+          : 'No admin-approved synthetic test product/order contract is configured for this lab target; active tampering requires a documented, explicitly-approved API contract and is not attempted generically.',
+    });
+  }
 
   const limitationsNote =
-    'Production-only safety mode strictly blocks checkout submission, payment capture, refund execution, and forged webhooks. Server-side payment/price/signature validation cannot be proven without staging or source review and is classified as POTENTIAL or NOT_TESTED.';
+    testEnvironment === 'AUTHORIZED_STAGING'
+      ? 'Active cart tampering was authorized for this website and attempted on pre-checkout cart/basket endpoints only; checkout submission, payment capture, refund execution, and webhooks remain permanently blocked regardless of authorization. Server-side payment/signature validation beyond cart tampering cannot be proven without staging or source review and is classified as POTENTIAL or NOT_TESTED.'
+      : 'Production-only safety mode strictly blocks checkout submission, payment capture, refund execution, and forged webhooks. Server-side payment/price/signature validation cannot be proven without staging or source review and is classified as POTENTIAL or NOT_TESTED.';
 
   return {
     productionOnlyMode: true,

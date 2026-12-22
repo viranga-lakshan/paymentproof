@@ -371,6 +371,10 @@ export function startDeepScanWorker(): () => Promise<void> {
             browserProviders: browserAssessment?.paymentProvidersDetected,
             authConfig: decryptedApiConfig,
             harEvidence: browserAssessment?.sanitizedHar,
+            // Active cart tampering only ever runs when BOTH this admin-set
+            // confirmation column is true AND the separate
+            // PAYMENT_ACTIVE_TAMPERING module tag was itself approved.
+            activeTamperingAuthorized: Boolean(securityConfig?.activeTamperingAuthorized) && approvedModules.has('PAYMENT_ACTIVE_TAMPERING'),
           });
           rawFindings.push(...paymentRes.findings);
           requestsSent += paymentRes.requestsSent;
