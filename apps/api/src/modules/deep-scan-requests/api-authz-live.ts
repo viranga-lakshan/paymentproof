@@ -87,7 +87,7 @@ function isEmptyJsonPayload(rawBody: string): boolean {
   }
 }
 
-function redactedPath(path: string): string {
+export function redactedPath(path: string): string {
   const url = new URL(path, 'https://approved.invalid');
   for (const key of url.searchParams.keys()) url.searchParams.set(key, '[REDACTED]');
   return url.pathname + url.search;
@@ -106,7 +106,7 @@ function isHostInScope(hostname: string, approvedScope: string[]): boolean {
   });
 }
 
-function resolveApprovedApiUrl(base: URL, pathOrUrl: string, approvedScope: string[]): URL {
+export function resolveApprovedApiUrl(base: URL, pathOrUrl: string, approvedScope: string[]): URL {
   const url = new URL(pathOrUrl, base);
   if (url.username || url.password || url.hash) {
     throw new Error('API test URLs must not contain credentials or fragments');

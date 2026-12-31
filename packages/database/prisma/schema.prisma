@@ -922,6 +922,14 @@ model WebsiteSecurityConfig {
   // cart quantity/price/discount tampering requests. The worker requires both
   // this flag AND the module tag before running runActiveCartTamperingChecks.
   activeTamperingAuthorized Boolean @default(false)
+  // Separate, dedicated human confirmation (distinct from the
+  // MUTATING_AUTHZ_TESTS module tag itself) that this specific website is a
+  // non-production environment whose owner explicitly authorized mutating
+  // authorization-boundary probes (cross-tenant writes, mass assignment,
+  // privilege escalation) against the two synthetic Account A/B test
+  // identities. The worker requires both this flag AND the module tag before
+  // running runMutatingAuthorizationChecks.
+  mutatingAuthzTestsAuthorized Boolean @default(false)
   approvedScope            Json
   apiAuthzConfigEnc        String?
   apiAuthzConfigured       Boolean  @default(false)

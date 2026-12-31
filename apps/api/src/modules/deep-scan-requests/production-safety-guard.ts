@@ -14,7 +14,15 @@ export type ProductionRequestClassification =
   // that this specific website is a non-production environment where the
   // owner authorized tampering requests. It is never implied by any other
   // flag or environment heuristic.
-  | 'AUTHORIZED_ACTIVE_MUTATION';
+  | 'AUTHORIZED_ACTIVE_MUTATION'
+  // A mutating authorization-boundary probe (cross-tenant write, mass
+  // assignment, or privilege escalation attempt) against the synthetic
+  // Account A/B test identities. Sent only when the admin-reviewed
+  // MUTATING_AUTHZ_TESTS module tag was approved AND a human operator
+  // separately ticked mutatingAuthzTestsAuthorized confirming this website is
+  // a non-production environment where the owner authorized these probes.
+  // Never implied by any other flag.
+  | 'AUTHORIZED_MUTATING_AUTHZ_TEST';
 
 export interface SafetyDecision {
   classification: ProductionRequestClassification;
@@ -91,6 +99,21 @@ export function classifyProductionRequest(
         method: upperMethod,
       };
     }
+    if (upperMethod === 'POST' && options.purpose === 'password_reset_request') {
+      // Issuing a password-reset token/email is not a destructive mutation of
+      // order/payment/account state by itself (it never completes the reset
+      // or changes a password). Only ever sent to the admin-configured
+      // password-reset endpoint with a synthetic test-account email or a
+      // deliberately nonexistent address for enumeration testing — never a
+      // real customer or admin account.
+      return {
+        classification: 'SAFE_READ',
+        allowed: true,
+        reason: 'Password-reset token-issuance probe against synthetic test-account emails only; never completes the reset or changes a password.',
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
     if (upperMethod === 'POST' && options.allowReadOnlyGraphqlPost && isGraphqlPath) {
       return {
         classification: 'SAFE_READ',
@@ -126,6 +149,29 @@ export function classifyProductionRequest(
         classification: 'AUTHORIZED_ACTIVE_MUTATION',
         allowed: true,
         reason: 'Admin-approved PAYMENT_ACTIVE_TAMPERING module with explicit per-website non-production authorization; restricted to a pre-checkout cart/basket endpoint.',
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
+    if (options.purpose === 'authorized_mutating_authz_test') {
+      // Hard floor, independent of any caller-supplied authorization: never
+      // treated as allowed if the path touches checkout/payment/webhook/order
+      // finalization keywords. Mutating authz tests probe access-control
+      // boundaries only, never payment/business logic (that is a separate,
+      // separately-gated module).
+      if (PAYMENT_OR_STATE_KEYWORDS.test(combined) || BLOCKED_PATH_OR_QUERY.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Mutating authorization tests are never permitted against checkout, payment, webhook, refund or order-finalization endpoints, regardless of authorization.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'AUTHORIZED_MUTATING_AUTHZ_TEST',
+        allowed: true,
+        reason: 'Admin-approved MUTATING_AUTHZ_TESTS module with explicit per-website non-production authorization; sent only against the synthetic Account A/B test identities.',
         endpoint: pathname,
         method: upperMethod,
       };

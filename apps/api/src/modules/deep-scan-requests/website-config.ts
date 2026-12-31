@@ -31,6 +31,18 @@ export type ApiAuthzStoredConfig = {
   loginBodyTemplate?: string;
   /** How the obtained token is replayed: as an Authorization: Bearer header instead of a session cookie. */
   loginTokenUse?: 'bearer';
+  // --- Mutating authorization-boundary tests (FULL tier; see mutatingAuthzTestsAuthorized) ---
+  /** HTTP verb used for both the cross-tenant write attempt and the mass-assignment/privilege-escalation probe. */
+  mutatingWriteMethod?: 'POST' | 'PUT' | 'PATCH';
+  /** Name of a safe, non-sensitive field the target accepts on a write (e.g. "nickname", "notes"). Required to run the mutating BOLA-write and mass-assignment checks; never guessed. */
+  mutatingCanaryFieldName?: string;
+  /** An admin/elevated-function-only endpoint, used to test whether Account B (lower-privileged) can reach it (BFLA). */
+  adminOnlyEndpointPath?: string;
+  // --- Password-reset flow checks (SAFE_ACTIVE tier) ---
+  /** The endpoint that issues/requests a password-reset token (e.g. "/auth/forgot-password"). */
+  passwordResetRequestPath?: string;
+  /** JSON field name the reset-request endpoint expects for the account email. Defaults to "email". */
+  passwordResetEmailField?: string;
 };
 
 export type DbMetadataStoredConfig = {
@@ -111,6 +123,11 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
         loginTokenHeaderName: dec.loginTokenHeaderName ?? null,
         loginTokenUse: dec.loginTokenUse ?? null,
         loginShapeDiscovered: Boolean(dec.loginBodyTemplate),
+        mutatingWriteMethod: dec.mutatingWriteMethod ?? null,
+        mutatingCanaryFieldName: dec.mutatingCanaryFieldName ?? null,
+        adminOnlyEndpointPath: dec.adminOnlyEndpointPath ?? null,
+        passwordResetRequestPath: dec.passwordResetRequestPath ?? null,
+        passwordResetEmailField: dec.passwordResetEmailField ?? null,
       };
     } catch {
       apiMasked = { configured: false, error: 'Stored credential envelope could not be read' };
@@ -141,6 +158,7 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
     databaseMetadataEnabled: cfgRow.databaseMetadataEnabled,
     paymentPriceIntegrityEnabled: cfgRow.paymentPriceIntegrityEnabled,
     activeTamperingAuthorized: cfgRow.activeTamperingAuthorized,
+    mutatingAuthzTestsAuthorized: cfgRow.mutatingAuthzTestsAuthorized,
     approvedScope: cfgRow.approvedScope,
     dbConnectionTimeoutMs: cfgRow.dbConnectionTimeoutMs,
     ssrfCallbackServiceConfigured: Boolean(config().SSRF_CALLBACK_BASE_URL),

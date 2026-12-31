@@ -24,6 +24,8 @@ import { runSafeOpenRedirectAssessment } from './open-redirect-active';
 import { runSafeInjectionProbesAssessment } from './injection-probes';
 import { runSafeXxeAssessment } from './xxe-probe';
 import { runSafeFileUploadAssessment } from './file-upload-probe';
+import { runMutatingAuthorizationChecks } from './mutating-authz-tests';
+import { runPasswordResetChecks } from './password-reset-checks';
 import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
@@ -696,6 +698,72 @@ export function startDeepScanWorker(): () => Promise<void> {
                     tokenCapabilities = capRes.capabilities;
                   } catch { /* capability sweep is best-effort; authz result already recorded */ }
                 }
+
+                // Mutating authorization-boundary tests: cross-tenant BOLA
+                // write, mass assignment, privilege escalation, BFLA.
+                // State-changing, so this only ever runs when BOTH the
+                // MUTATING_AUTHZ_TESTS module tag AND the separate,
+                // dedicated mutatingAuthzTestsAuthorized confirmation are
+                // present — same two-flag gating as PAYMENT_ACTIVE_TAMPERING.
+                if (approvedModules.has('MUTATING_AUTHZ_TESTS')) {
+                  try {
+                    const mutRes = await runMutatingAuthorizationChecks({
+                      baseUrl: request.websiteUrl,
+                      approvedScope,
+                      ownerResourcePath,
+                      crossTenantResourcePath: crossTenantResourcePath || ownerResourcePath,
+                      authConfig: apiCfg,
+                      mutatingAuthzTestsAuthorized: Boolean(securityConfig?.mutatingAuthzTestsAuthorized),
+                    });
+                    rawFindings.push(...mutRes.findings);
+                    summaries.push(mutRes.summary);
+                    scopeNotes.push(mutRes.scopeNote);
+                    requestsSent += mutRes.requestsSent;
+                    moduleStatuses.push({
+                      module: 'MUTATING_AUTHZ_TESTS',
+                      label: 'Mutating Authorization Boundary Tests',
+                      status: securityConfig?.mutatingAuthzTestsAuthorized ? 'COMPLETED' : 'NOT_TESTED',
+                      summary: mutRes.summary,
+                      findingCount: mutRes.findings.length,
+                    });
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message.slice(0, 240) : 'Mutating authorization checks failed';
+                    const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+                    moduleStatuses.push({ module: 'MUTATING_AUTHZ_TESTS', label: 'Mutating Authorization Boundary Tests', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+                  }
+                } else {
+                  moduleStatuses.push({ module: 'MUTATING_AUTHZ_TESTS', label: 'Mutating Authorization Boundary Tests', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+                }
+
+                // Password-reset flow checks: SAFE_ACTIVE, only ever
+                // requests a reset token/email against the synthetic
+                // Account A email or a deliberately nonexistent address.
+                if (approvedModules.has('PASSWORD_RESET_CHECKS_SAFE')) {
+                  if (!apiCfg.passwordResetRequestPath) {
+                    moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'CONFIGURATION_MISSING', summary: 'No passwordResetRequestPath configured.', findingCount: 0 });
+                  } else {
+                    try {
+                      const resetRes = await runPasswordResetChecks({
+                        baseUrl: request.websiteUrl,
+                        approvedScope,
+                        passwordResetRequestPath: apiCfg.passwordResetRequestPath,
+                        passwordResetEmailField: apiCfg.passwordResetEmailField,
+                        accountAEmail: apiCfg.accountAEmail,
+                      });
+                      rawFindings.push(...resetRes.findings);
+                      summaries.push(resetRes.summary);
+                      scopeNotes.push(resetRes.scopeNote);
+                      requestsSent += resetRes.requestsSent;
+                      moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'COMPLETED', summary: resetRes.summary, findingCount: resetRes.findings.length });
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message.slice(0, 240) : 'Password-reset checks failed';
+                      moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'FAILED', summary: msg, findingCount: 0 });
+                    }
+                  }
+                } else {
+                  moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+                }
+
                 moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length + capabilityFindingCount });
               }
             } catch (err) {

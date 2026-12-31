@@ -911,6 +911,13 @@ function extraModuleFlags(row: { approvedModules?: unknown; requestedModules?: u
   return {
     tokenCapabilityEnabled: active.includes('TOKEN_API_CAPABILITY'),
     domXssEnabled: active.includes('DOM_XSS_BROWSER'),
+    csrfActiveEnabled: active.includes('CSRF_ACTIVE_SAFE'),
+    openRedirectActiveEnabled: active.includes('OPEN_REDIRECT_ACTIVE_SAFE'),
+    injectionProbesEnabled: active.includes('INJECTION_PROBES_SAFE'),
+    xxeProbeEnabled: active.includes('XXE_PROBE_SAFE'),
+    fileUploadProbeEnabled: active.includes('FILE_UPLOAD_PROBE_SAFE'),
+    mutatingAuthzTestsEnabled: active.includes('MUTATING_AUTHZ_TESTS'),
+    passwordResetChecksEnabled: active.includes('PASSWORD_RESET_CHECKS_SAFE'),
   };
 }
 
@@ -923,6 +930,13 @@ const adminConfigSchema = z.object({
   paymentPriceIntegrityEnabled: z.boolean().optional(),
   tokenCapabilityEnabled: z.boolean().optional(),
   domXssEnabled: z.boolean().optional(),
+  csrfActiveEnabled: z.boolean().optional(),
+  openRedirectActiveEnabled: z.boolean().optional(),
+  injectionProbesEnabled: z.boolean().optional(),
+  xxeProbeEnabled: z.boolean().optional(),
+  fileUploadProbeEnabled: z.boolean().optional(),
+  mutatingAuthzTestsEnabled: z.boolean().optional(),
+  passwordResetChecksEnabled: z.boolean().optional(),
   // Dedicated, admin-only, MFA-gated confirmation that this specific website
   // is a non-production environment whose owner authorized active cart
   // quantity/price/discount tampering probes. Setting this true is what also
@@ -930,6 +944,11 @@ const adminConfigSchema = z.object({
   // re-checks this exact column (not just the module tag) before running any
   // active probe.
   activeTamperingAuthorized: z.boolean().optional(),
+  // Same two-flag pattern as activeTamperingAuthorized above, but for the
+  // mutating authorization-boundary tests (cross-tenant write, mass
+  // assignment, privilege escalation, BFLA) against the synthetic Account
+  // A/B test identities.
+  mutatingAuthzTestsAuthorized: z.boolean().optional(),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20).optional(),
   dbConnectionTimeoutMs: z.number().int().min(1000).max(15000).optional(),
   companyName: z.string().trim().min(2).max(200).optional(),
@@ -965,6 +984,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
       databaseMetadataEnabled: input.databaseMetadataEnabled,
       ...(input.paymentPriceIntegrityEnabled !== undefined ? { paymentPriceIntegrityEnabled: input.paymentPriceIntegrityEnabled } : {}),
       ...(input.activeTamperingAuthorized !== undefined ? { activeTamperingAuthorized: input.activeTamperingAuthorized } : {}),
+      ...(input.mutatingAuthzTestsAuthorized !== undefined ? { mutatingAuthzTestsAuthorized: input.mutatingAuthzTestsAuthorized } : {}),
       approvedScope: scope,
       ...(input.dbConnectionTimeoutMs ? { dbConnectionTimeoutMs: input.dbConnectionTimeoutMs } : {}),
       updatedById: user.id,
@@ -979,9 +999,16 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(updated.databaseMetadataEnabled ? ['DATABASE_METADATA'] : []),
     ...(updated.paymentPriceIntegrityEnabled ? ['PAYMENT_PRICE_INTEGRITY'] : []),
     ...(updated.activeTamperingAuthorized ? ['PAYMENT_ACTIVE_TAMPERING'] : []),
+    ...(updated.mutatingAuthzTestsAuthorized ? ['MUTATING_AUTHZ_TESTS'] : []),
     // Tags without a config column: take the submitted flag, else keep the current state.
     ...(input.tokenCapabilityEnabled ?? extraModuleFlags(found).tokenCapabilityEnabled ? ['TOKEN_API_CAPABILITY'] : []),
     ...(input.domXssEnabled ?? extraModuleFlags(found).domXssEnabled ? ['DOM_XSS_BROWSER'] : []),
+    ...(input.csrfActiveEnabled ?? extraModuleFlags(found).csrfActiveEnabled ? ['CSRF_ACTIVE_SAFE'] : []),
+    ...(input.openRedirectActiveEnabled ?? extraModuleFlags(found).openRedirectActiveEnabled ? ['OPEN_REDIRECT_ACTIVE_SAFE'] : []),
+    ...(input.injectionProbesEnabled ?? extraModuleFlags(found).injectionProbesEnabled ? ['INJECTION_PROBES_SAFE'] : []),
+    ...(input.xxeProbeEnabled ?? extraModuleFlags(found).xxeProbeEnabled ? ['XXE_PROBE_SAFE'] : []),
+    ...(input.fileUploadProbeEnabled ?? extraModuleFlags(found).fileUploadProbeEnabled ? ['FILE_UPLOAD_PROBE_SAFE'] : []),
+    ...(input.passwordResetChecksEnabled ?? extraModuleFlags(found).passwordResetChecksEnabled ? ['PASSWORD_RESET_CHECKS_SAFE'] : []),
   ];
   await prisma.deepScanRequest.update({
     where: { id: found.id },
@@ -1036,6 +1063,11 @@ const adminApiCredsSchema = z.object({
   loginExtraFields: z.record(z.string().trim().min(1).max(100), z.string().trim().max(500)).optional(),
   loginTokenJsonPath: z.string().trim().max(200).optional(),
   loginTokenHeaderName: z.string().trim().max(100).optional(),
+  mutatingWriteMethod: z.enum(['POST', 'PUT', 'PATCH']).optional(),
+  mutatingCanaryFieldName: z.string().trim().min(1).max(100).optional(),
+  adminOnlyEndpointPath: optionalApiPath,
+  passwordResetRequestPath: optionalApiPath,
+  passwordResetEmailField: z.string().trim().min(1).max(100).optional(),
 });
 
 deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -1081,6 +1113,11 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     loginHeaders: prev?.loginHeaders,
     loginBodyTemplate: prev?.loginBodyTemplate,
     loginTokenUse: prev?.loginTokenUse,
+    mutatingWriteMethod: input.mutatingWriteMethod || prev?.mutatingWriteMethod,
+    mutatingCanaryFieldName: input.mutatingCanaryFieldName || prev?.mutatingCanaryFieldName,
+    adminOnlyEndpointPath: input.adminOnlyEndpointPath || prev?.adminOnlyEndpointPath,
+    passwordResetRequestPath: input.passwordResetRequestPath || prev?.passwordResetRequestPath,
+    passwordResetEmailField: input.passwordResetEmailField || prev?.passwordResetEmailField,
   });
   const updated = await prisma.websiteSecurityConfig.update({
     where: { requestId: found.id },

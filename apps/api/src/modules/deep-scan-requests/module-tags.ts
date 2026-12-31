@@ -44,4 +44,21 @@ export const IMPLEMENTED_DEEP_SCAN_MODULES: readonly string[] = [
   // which additionally hard-blocks checkout/payment/webhook endpoints no
   // matter what this flag says.
   'PAYMENT_ACTIVE_TAMPERING',
+  // Mutating authorization-boundary probes: cross-tenant BOLA write, mass
+  // assignment, privilege escalation, and BFLA, run against the two
+  // synthetic Account A/B test identities. State-changing, so it is gated
+  // the same way as PAYMENT_ACTIVE_TAMPERING: the worker only ever executes
+  // it when the website's WebsiteSecurityConfig also has
+  // mutatingAuthzTestsAuthorized=true — a second, dedicated human
+  // confirmation (separate from ticking this tag) that this specific
+  // website is a non-production environment whose owner authorized these
+  // probes. See mutating-authz-tests.ts and production-safety-guard.ts's
+  // 'authorized_mutating_authz_test' purpose, which additionally hard-blocks
+  // checkout/payment/webhook/order-finalization endpoints no matter what.
+  'MUTATING_AUTHZ_TESTS',
+  // Password-reset flow checks (user enumeration, host-header injection,
+  // reset-token shape). SAFE_ACTIVE: only ever requests a reset token/email
+  // against the synthetic Account A email or a deliberately nonexistent
+  // address; never completes a reset or changes a password.
+  'PASSWORD_RESET_CHECKS_SAFE',
 ];

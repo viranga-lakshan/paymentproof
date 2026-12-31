@@ -21,8 +21,15 @@ type MaskedConfig = {
   databaseMetadataEnabled: boolean;
   paymentPriceIntegrityEnabled?: boolean;
   activeTamperingAuthorized?: boolean;
+  mutatingAuthzTestsAuthorized?: boolean;
   tokenCapabilityEnabled?: boolean;
   domXssEnabled?: boolean;
+  csrfActiveEnabled?: boolean;
+  openRedirectActiveEnabled?: boolean;
+  injectionProbesEnabled?: boolean;
+  xxeProbeEnabled?: boolean;
+  fileUploadProbeEnabled?: boolean;
+  passwordResetChecksEnabled?: boolean;
   approvedScope: string[];
   dbConnectionTimeoutMs: number;
   ssrfCallbackServiceConfigured: boolean;
@@ -46,6 +53,11 @@ type MaskedConfig = {
     loginExtraFields?: Record<string, string>;
     loginTokenJsonPath?: string | null;
     loginTokenHeaderName?: string | null;
+    mutatingWriteMethod?: 'POST' | 'PUT' | 'PATCH' | null;
+    mutatingCanaryFieldName?: string | null;
+    adminOnlyEndpointPath?: string | null;
+    passwordResetRequestPath?: string | null;
+    passwordResetEmailField?: string | null;
   };
   dbMetadata: {
     configured: boolean;
@@ -173,7 +185,12 @@ type ReviewItem = {
   } | null;
 };
 
-const EXECUTABLE_MODULES = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER', 'PAYMENT_ACTIVE_TAMPERING'];
+const EXECUTABLE_MODULES = [
+  'PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY',
+  'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER', 'PAYMENT_ACTIVE_TAMPERING',
+  'CSRF_ACTIVE_SAFE', 'OPEN_REDIRECT_ACTIVE_SAFE', 'INJECTION_PROBES_SAFE', 'XXE_PROBE_SAFE', 'FILE_UPLOAD_PROBE_SAFE',
+  'MUTATING_AUTHZ_TESTS', 'PASSWORD_RESET_CHECKS_SAFE',
+];
 
 const MODULE_LABELS: Record<string, string> = {
   PASSIVE_WEBSITE_SCAN: 'Passive website scan',
@@ -186,6 +203,13 @@ const MODULE_LABELS: Record<string, string> = {
   TOKEN_API_CAPABILITY: 'Token / API capability sweep',
   DOM_XSS_BROWSER: 'Browser DOM-based XSS detection',
   PAYMENT_ACTIVE_TAMPERING: 'Active cart tampering (state-changing, staging only)',
+  CSRF_ACTIVE_SAFE: 'Active CSRF token-binding verification',
+  OPEN_REDIRECT_ACTIVE_SAFE: 'Active open-redirect confirmation',
+  INJECTION_PROBES_SAFE: 'Template/command injection probes (bounded, non-destructive)',
+  XXE_PROBE_SAFE: 'XXE out-of-band verification',
+  FILE_UPLOAD_PROBE_SAFE: 'Insecure file-upload acceptance/exposure check',
+  MUTATING_AUTHZ_TESTS: 'Mutating authorization tests (BOLA write, mass assignment, privilege escalation, BFLA — state-changing, staging only)',
+  PASSWORD_RESET_CHECKS_SAFE: 'Password-reset flow checks (enumeration, host-header injection, token shape)',
   AUTHENTICATION: 'Authentication (not implemented)',
   CONFIGURATION: 'Backend configuration (not implemented)',
   TLS_HEADERS: 'TLS and headers (covered by passive scan)',
@@ -201,8 +225,15 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [databaseMetadataEnabled, setDatabaseMetadataEnabled] = React.useState(cfg?.databaseMetadataEnabled ?? false);
   const [paymentPriceIntegrityEnabled, setPaymentPriceIntegrityEnabled] = React.useState(cfg?.paymentPriceIntegrityEnabled ?? false);
   const [activeTamperingAuthorized, setActiveTamperingAuthorized] = React.useState(cfg?.activeTamperingAuthorized ?? false);
+  const [mutatingAuthzTestsAuthorized, setMutatingAuthzTestsAuthorized] = React.useState(cfg?.mutatingAuthzTestsAuthorized ?? false);
   const [tokenCapabilityEnabled, setTokenCapabilityEnabled] = React.useState(cfg?.tokenCapabilityEnabled ?? false);
   const [domXssEnabled, setDomXssEnabled] = React.useState(cfg?.domXssEnabled ?? false);
+  const [csrfActiveEnabled, setCsrfActiveEnabled] = React.useState(cfg?.csrfActiveEnabled ?? false);
+  const [openRedirectActiveEnabled, setOpenRedirectActiveEnabled] = React.useState(cfg?.openRedirectActiveEnabled ?? false);
+  const [injectionProbesEnabled, setInjectionProbesEnabled] = React.useState(cfg?.injectionProbesEnabled ?? false);
+  const [xxeProbeEnabled, setXxeProbeEnabled] = React.useState(cfg?.xxeProbeEnabled ?? false);
+  const [fileUploadProbeEnabled, setFileUploadProbeEnabled] = React.useState(cfg?.fileUploadProbeEnabled ?? false);
+  const [passwordResetChecksEnabled, setPasswordResetChecksEnabled] = React.useState(cfg?.passwordResetChecksEnabled ?? false);
   const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
   const [dbTimeoutMs, setDbTimeoutMs] = React.useState(cfg?.dbConnectionTimeoutMs ?? 5000);
   const [editCompanyName, setEditCompanyName] = React.useState(item.companyName);
@@ -234,6 +265,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   );
   const [loginTokenJsonPath, setLoginTokenJsonPath] = React.useState(cfg?.apiAuthz.loginTokenJsonPath ?? '');
   const [loginTokenHeaderName, setLoginTokenHeaderName] = React.useState(cfg?.apiAuthz.loginTokenHeaderName ?? '');
+  const [mutatingWriteMethod, setMutatingWriteMethod] = React.useState<'POST' | 'PUT' | 'PATCH'>(cfg?.apiAuthz.mutatingWriteMethod ?? 'PATCH');
+  const [mutatingCanaryFieldName, setMutatingCanaryFieldName] = React.useState(cfg?.apiAuthz.mutatingCanaryFieldName ?? '');
+  const [adminOnlyEndpointPath, setAdminOnlyEndpointPath] = React.useState(cfg?.apiAuthz.adminOnlyEndpointPath ?? '');
+  const [passwordResetRequestPath, setPasswordResetRequestPath] = React.useState(cfg?.apiAuthz.passwordResetRequestPath ?? '');
+  const [passwordResetEmailField, setPasswordResetEmailField] = React.useState(cfg?.apiAuthz.passwordResetEmailField ?? 'email');
 
   const [dbConnectionString, setDbConnectionString] = React.useState('');
   const [showSecrets, setShowSecrets] = React.useState(true);
@@ -250,8 +286,15 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     setDatabaseMetadataEnabled(cfg.databaseMetadataEnabled);
     setPaymentPriceIntegrityEnabled(cfg.paymentPriceIntegrityEnabled ?? false);
     setActiveTamperingAuthorized(cfg.activeTamperingAuthorized ?? false);
+    setMutatingAuthzTestsAuthorized(cfg.mutatingAuthzTestsAuthorized ?? false);
     setTokenCapabilityEnabled(cfg.tokenCapabilityEnabled ?? false);
     setDomXssEnabled(cfg.domXssEnabled ?? false);
+    setCsrfActiveEnabled(cfg.csrfActiveEnabled ?? false);
+    setOpenRedirectActiveEnabled(cfg.openRedirectActiveEnabled ?? false);
+    setInjectionProbesEnabled(cfg.injectionProbesEnabled ?? false);
+    setXxeProbeEnabled(cfg.xxeProbeEnabled ?? false);
+    setFileUploadProbeEnabled(cfg.fileUploadProbeEnabled ?? false);
+    setPasswordResetChecksEnabled(cfg.passwordResetChecksEnabled ?? false);
     setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
     setDbTimeoutMs(cfg.dbConnectionTimeoutMs ?? 5000);
     if (cfg.apiAuthz.configured) {
@@ -275,6 +318,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
       setLoginExtraFieldsText(Object.entries(cfg.apiAuthz.loginExtraFields ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'));
       setLoginTokenJsonPath(cfg.apiAuthz.loginTokenJsonPath ?? '');
       setLoginTokenHeaderName(cfg.apiAuthz.loginTokenHeaderName ?? '');
+      setMutatingWriteMethod(cfg.apiAuthz.mutatingWriteMethod ?? 'PATCH');
+      setMutatingCanaryFieldName(cfg.apiAuthz.mutatingCanaryFieldName ?? '');
+      setAdminOnlyEndpointPath(cfg.apiAuthz.adminOnlyEndpointPath ?? '');
+      setPasswordResetRequestPath(cfg.apiAuthz.passwordResetRequestPath ?? '');
+      setPasswordResetEmailField(cfg.apiAuthz.passwordResetEmailField ?? 'email');
     }
   }, [cfg, item.websiteHost]);
 
@@ -306,8 +354,15 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           databaseMetadataEnabled,
           paymentPriceIntegrityEnabled,
           activeTamperingAuthorized,
+          mutatingAuthzTestsAuthorized,
           tokenCapabilityEnabled,
           domXssEnabled,
+          csrfActiveEnabled,
+          openRedirectActiveEnabled,
+          injectionProbesEnabled,
+          xxeProbeEnabled,
+          fileUploadProbeEnabled,
+          passwordResetChecksEnabled,
           approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
           dbConnectionTimeoutMs: dbTimeoutMs,
           companyName: editCompanyName.trim() || undefined,
@@ -358,6 +413,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           accountBPassword: accountBPassword || undefined,
           ownerBearerToken: ownerBearerToken.trim() || undefined,
           otherTenantBearerToken: otherTenantBearerToken.trim() || undefined,
+          mutatingWriteMethod,
+          mutatingCanaryFieldName: mutatingCanaryFieldName.trim() || undefined,
+          adminOnlyEndpointPath: adminOnlyEndpointPath.trim() || undefined,
+          passwordResetRequestPath: passwordResetRequestPath.trim() || undefined,
+          passwordResetEmailField: passwordResetEmailField.trim() || undefined,
           ...(authType === 'SESSION_LOGIN'
             ? {
                 loginPath: loginPath.trim() || undefined,
@@ -493,6 +553,12 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={paymentPriceIntegrityEnabled} onChange={(e) => setPaymentPriceIntegrityEnabled(e.target.checked)} /> Payment &amp; Price Integrity Assessment</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={tokenCapabilityEnabled} onChange={(e) => setTokenCapabilityEnabled(e.target.checked)} /> Token / API Capability Sweep</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={domXssEnabled} onChange={(e) => setDomXssEnabled(e.target.checked)} /> Browser DOM-based XSS Detection</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={csrfActiveEnabled} onChange={(e) => setCsrfActiveEnabled(e.target.checked)} /> Active CSRF Token-Binding Verification</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={openRedirectActiveEnabled} onChange={(e) => setOpenRedirectActiveEnabled(e.target.checked)} /> Active Open-Redirect Confirmation</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={injectionProbesEnabled} onChange={(e) => setInjectionProbesEnabled(e.target.checked)} /> Template/Command Injection Probes</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={xxeProbeEnabled} onChange={(e) => setXxeProbeEnabled(e.target.checked)} /> XXE Out-of-Band Verification</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={fileUploadProbeEnabled} onChange={(e) => setFileUploadProbeEnabled(e.target.checked)} /> Insecure File-Upload Check</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={passwordResetChecksEnabled} onChange={(e) => setPasswordResetChecksEnabled(e.target.checked)} /> Password-Reset Flow Checks</label>
           </div>
           <div className="space-y-1 rounded-md border border-amber-600/40 bg-amber-950/20 p-2">
             <label className="flex items-center gap-2 text-xs font-medium text-amber-200">
@@ -504,6 +570,18 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
               non-production environment and that active quantity/price/discount tampering requests are authorized here. The probe is restricted to
               pre-checkout cart/basket endpoints and never touches checkout, payment, webhook, refund, or order-finalization paths regardless of this
               setting.
+            </p>
+          </div>
+          <div className="space-y-1 rounded-md border border-amber-600/40 bg-amber-950/20 p-2">
+            <label className="flex items-center gap-2 text-xs font-medium text-amber-200">
+              <input type="checkbox" checked={mutatingAuthzTestsAuthorized} onChange={(e) => setMutatingAuthzTestsAuthorized(e.target.checked)} />
+              Mutating Authorization Tests Authorized
+            </label>
+            <p className="text-[11px] leading-snug text-amber-200/80">
+              State-changing. Only enable this if you have personally confirmed, with the website owner, that <strong>{item.websiteHost}</strong> is a
+              non-production environment and that cross-tenant write, mass-assignment, privilege-escalation and BFLA probes against the Account A/B
+              test identities are authorized here. Requires the MUTATING_AUTHZ_TESTS tag above plus a configured canary field name below. Checkout,
+              payment, webhook, refund and order-finalization paths remain hard-blocked regardless of this setting.
             </p>
           </div>
           <div className="grid gap-2 md:grid-cols-2">
@@ -663,6 +741,17 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <Field id={`${item.id}-endpoints`} label="Authorized endpoints (optional)"><Input placeholder="Auto-filled from scan if blank" value={endpointsText} onChange={(e) => setEndpointsText(e.target.value)} /></Field>
             <Field id={`${item.id}-owner-path`} label="Owner resource path (optional)"><Input placeholder="Auto-picked from scan if blank (e.g. /api/orders/1)" value={ownerResourcePath} onChange={(e) => setOwnerResourcePath(e.target.value)} /></Field>
             <Field id={`${item.id}-cross-path`} label="Cross-tenant resource path (optional)"><Input placeholder="Auto-picked from scan if blank (e.g. /api/orders/2)" value={crossTenantResourcePath} onChange={(e) => setCrossTenantResourcePath(e.target.value)} /></Field>
+            <Field id={`${item.id}-mutating-field`} label="Mutating-test canary field name (required for mutating tests)"><Input placeholder="e.g. nickname or notes — a safe, non-sensitive field" value={mutatingCanaryFieldName} onChange={(e) => setMutatingCanaryFieldName(e.target.value)} /></Field>
+            <Field id={`${item.id}-mutating-method`} label="Mutating-test write method">
+              <select className="h-9 w-full rounded-md border border-border bg-bg px-2 text-sm" value={mutatingWriteMethod} onChange={(e) => setMutatingWriteMethod(e.target.value as 'POST' | 'PUT' | 'PATCH')}>
+                <option value="PATCH">PATCH</option>
+                <option value="PUT">PUT</option>
+                <option value="POST">POST</option>
+              </select>
+            </Field>
+            <Field id={`${item.id}-admin-only-path`} label="Admin/elevated-only endpoint (optional, for BFLA)"><Input placeholder="e.g. /api/admin/users" value={adminOnlyEndpointPath} onChange={(e) => setAdminOnlyEndpointPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-reset-path`} label="Password-reset request path (optional)"><Input placeholder="e.g. /auth/forgot-password" value={passwordResetRequestPath} onChange={(e) => setPasswordResetRequestPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-reset-email-field`} label="Password-reset email field name"><Input value={passwordResetEmailField} onChange={(e) => setPasswordResetEmailField(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-a-email`} label="Test account A email"><Input value={accountAEmail} onChange={(e) => setAccountAEmail(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-a-pass`} label="Test account A password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountAPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountAPassword} onChange={(e) => setAccountAPassword(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-b-email`} label="Test account B email"><Input value={accountBEmail} onChange={(e) => setAccountBEmail(e.target.value)} /></Field>
