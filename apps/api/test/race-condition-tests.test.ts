@@ -37,6 +37,16 @@ describe('race-condition tests', () => {
 
   it('confirms a TOCTOU race when the backend checks-then-sets non-atomically', async () => {
     let used = false;
+    // Barrier so the TOCTOU window is reproduced deterministically rather than
+    // depending on event-loop scheduling: hold every concurrent request after
+    // it has read the flag until all three have read it (or a short fallback
+    // timeout), then release them together. A genuinely non-atomic
+    // check-then-act backend behaves exactly this way under load.
+    let arrived = 0;
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const fallback = setTimeout(() => release(), 1500);
+    fallback.unref?.();
     const site = await startLabSite(async (req, res) => {
       const u = new URL(req.url ?? '/', 'http://127.0.0.1');
       if (u.pathname !== '/cart/apply-coupon') { res.writeHead(404).end(); return; }
@@ -45,7 +55,9 @@ describe('race-condition tests', () => {
       // Vulnerable: check-then-act with an await in between lets concurrent
       // requests interleave before the flag is actually set.
       const alreadyUsed = used;
-      await new Promise((resolve) => setImmediate(resolve));
+      arrived += 1;
+      if (arrived >= 3) { clearTimeout(fallback); release(); }
+      await barrier;
       if (alreadyUsed) {
         res.writeHead(400, { 'content-type': 'application/json' }).end('{"applied":false}');
         return;
