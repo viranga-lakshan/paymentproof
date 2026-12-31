@@ -42,6 +42,8 @@ jobs:
         run: npm run typecheck
       - name: Unit tests (security-utils)
         run: npm test -w @paymentproof/security-utils
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
       - name: Integration tests (API + PostgreSQL)
         run: npm test -w @paymentproof/api
       - name: Build
