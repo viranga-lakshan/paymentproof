@@ -15,6 +15,24 @@ export const IMPLEMENTED_DEEP_SCAN_MODULES: readonly string[] = [
   'TOKEN_API_CAPABILITY',
   // Browser-instrumented DOM-based XSS sink detection (benign canary, URL fragment only).
   'DOM_XSS_BROWSER',
+  // Active CSRF token-binding verification: compares the anti-CSRF token
+  // field across two independent unauthenticated page loads. Never submits
+  // any form.
+  'CSRF_ACTIVE_SAFE',
+  // Active open-redirect confirmation: sends a non-resolvable .invalid canary
+  // URL and reads the Location header the target itself returns; never
+  // follows the redirect or connects to the canary host.
+  'OPEN_REDIRECT_ACTIVE_SAFE',
+  // Bounded template-injection (arithmetic-only) and OS command-injection
+  // (echo marker / 2s sleep only) probes on discovered GET parameters.
+  'INJECTION_PROBES_SAFE',
+  // Out-of-band XXE verification via the same operator-controlled callback
+  // receiver as SSRF_CALLBACK_SAFE; never targets a local file or internal
+  // address.
+  'XXE_PROBE_SAFE',
+  // Non-destructive insecure-file-upload acceptance/exposure check; uploaded
+  // content is always inert plain text, regardless of filename/MIME type.
+  'FILE_UPLOAD_PROBE_SAFE',
   // Active cart quantity/price/discount tampering probes. State-changing, so
   // it is gated far more strictly than every other tag here: the worker only
   // ever executes it when the website's WebsiteSecurityConfig also has

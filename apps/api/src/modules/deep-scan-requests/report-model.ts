@@ -263,6 +263,84 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       'Never pass URL-derived data to innerHTML/outerHTML/document.write/insertAdjacentHTML/eval. Use textContent/setAttribute, context-encode output, and deploy a strict CSP without unsafe-inline/unsafe-eval.',
   },
+  CSRF_TOKEN_STATIC_ACROSS_SESSIONS: {
+    cwe: 'CWE-352: Cross-Site Request Forgery (CSRF)',
+    owasp: 'OWASP A01:2021 Broken Access Control',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The anti-CSRF token on a state-changing form was proven to stay identical across two independent, unrelated page loads. An attacker can harvest that same fixed token from a public page load and embed it in a forged cross-site request, since the token never actually changes per session or request.',
+    developerRemediation:
+      'Generate a fresh, cryptographically random anti-CSRF token per session (or per request), bind it to the session server-side, and reject any submission whose token does not match.',
+  },
+  CSRF_TOKEN_MISSING_ON_FORM: {
+    cwe: 'CWE-352: Cross-Site Request Forgery (CSRF)',
+    owasp: 'OWASP A01:2021 Broken Access Control',
+    attackerNarrative:
+      'A state-changing POST form has no recognizable anti-CSRF token field. If the server does not validate CSRF some other way (SameSite cookie, custom header, Origin check), an attacker can submit this form from another site using the victim\'s existing session.',
+    developerRemediation:
+      'Protect every state-changing request with a synchronizer token, double-submit cookie, or a strict SameSite session cookie plus Origin/Referer verification.',
+  },
+  OPEN_REDIRECT_CONFIRMED: {
+    cwe: 'CWE-601: URL Redirection to Untrusted Site',
+    owasp: 'OWASP A01:2021 Broken Access Control',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N',
+    attackerNarrative:
+      'A redirect parameter was actively proven to send users to an attacker-chosen destination: the server echoed a crafted value straight into its Location header. An attacker can send a victim a link on the trusted domain that silently forwards them to a phishing page.',
+    developerRemediation:
+      'Restrict redirect targets to relative paths or an explicit server-side allow-list of destination hosts; never redirect to a client-supplied absolute URL.',
+  },
+  SSTI_EVALUATED: {
+    cwe: 'CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A harmless arithmetic template expression was evaluated by the server and its result reflected back. Template engines that evaluate attacker input this way are typically also exploitable for full remote code execution, not just data disclosure.',
+    developerRemediation:
+      'Never pass user input into a template string that is itself re-parsed as a template; treat user input only as data inside a template\'s rendering context. Use a logic-less/sandboxed templating mode if the engine offers one.',
+  },
+  CMDI_OUTPUT_REFLECTED: {
+    cwe: 'CWE-78: OS Command Injection',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A harmless "echo" command appended with shell metacharacters was executed and its output reflected directly in the response. An attacker can run arbitrary operating-system commands with the privileges of the web application.',
+    developerRemediation:
+      'Never build shell commands from user input. Use APIs that invoke a program directly with an argument array (no shell interpretation), and strictly validate/allow-list any input that must reach a command line.',
+  },
+  CMDI_TIME_DIFFERENTIAL: {
+    cwe: 'CWE-78: OS Command Injection',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A bounded two-second "sleep" shell payload measurably delayed the response, a strong blind command-injection signal. An attacker can likely run arbitrary commands even with no visible output difference.',
+    developerRemediation: 'Never build shell commands from user input; verify the suspected code path in a staging environment before treating this as fully confirmed.',
+  },
+  XXE_OOB_CONFIRMED: {
+    cwe: 'CWE-611: Improper Restriction of XML External Entity Reference',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      'The XML parser resolved an attacker-declared external entity out-of-band. The same mechanism typically also lets an attacker read local files, reach internal-only services, or cause denial of service via entity expansion.',
+    developerRemediation:
+      'Disable external entity and DTD processing in every XML parser used by the application; prefer a data format with no entity concept (JSON) where the integration allows it.',
+  },
+  UPLOAD_DANGEROUS_EXTENSION_ACCEPTED: {
+    cwe: 'CWE-434: Unrestricted Upload of File with Dangerous Type',
+    owasp: 'OWASP A04:2021 Insecure Design',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'A file with a double extension and a mismatched declared content type was accepted and is reachable at a predictable public URL. If the server (or a misconfigured handler) ever executes files by extension, an attacker who can control the content of a future upload could achieve remote code execution.',
+    developerRemediation:
+      'Validate uploads by server-side content inspection rather than filename or declared MIME type, store uploads outside the web root (or with execution disabled), normalize/strip extensions, and serve user uploads from a separate origin with a restrictive Content-Type and Content-Disposition.',
+  },
+  UPLOAD_CONTENT_TYPE_NOT_VALIDATED: {
+    cwe: 'CWE-434: Unrestricted Upload of File with Dangerous Type',
+    owasp: 'OWASP A04:2021 Insecure Design',
+    attackerNarrative:
+      'An upload endpoint accepted a file whose filename and declared content type were inconsistent and included a dangerous secondary extension. This alone does not prove the file is web-accessible or executable, but it shows the server is not validating upload type.',
+    developerRemediation:
+      'Validate uploaded file content server-side (magic bytes/real parsing), reject dangerous extensions wherever they appear in the filename, and confirm uploaded files are stored outside the web root or are otherwise non-executable.',
+  },
   BROWSER_SENSITIVE_STORAGE_KEYS: {
     cwe: 'CWE-922: Insecure Storage of Sensitive Information',
     owasp: 'OWASP A05:2021 Security Misconfiguration',

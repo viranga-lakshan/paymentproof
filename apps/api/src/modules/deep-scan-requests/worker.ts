@@ -19,6 +19,11 @@ import { generateExecutiveNarrative } from './report-narrative';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
+import { runSafeCsrfAssessment } from './csrf-active';
+import { runSafeOpenRedirectAssessment } from './open-redirect-active';
+import { runSafeInjectionProbesAssessment } from './injection-probes';
+import { runSafeXxeAssessment } from './xxe-probe';
+import { runSafeFileUploadAssessment } from './file-upload-probe';
 import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
@@ -473,6 +478,126 @@ export function startDeepScanWorker(): () => Promise<void> {
           }
         } else {
           moduleStatuses.push({ module: 'SSRF_CALLBACK_SAFE', label: 'SSRF Callback Verification', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4b. Active CSRF Token-Binding Verification
+        if (approvedModules.has('CSRF_ACTIVE_SAFE')) {
+          try {
+            const csrf = await runSafeCsrfAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...csrf.findings);
+            summaries.push(csrf.summary);
+            scopeNotes.push(csrf.scopeNote);
+            testedParameters += csrf.testedParameters;
+            requestsSent += csrf.requestsSent;
+            tested.push(...csrf.tested);
+            moduleStatuses.push({ module: 'CSRF_ACTIVE_SAFE', label: 'Active CSRF Token-Binding Verification', status: 'COMPLETED', summary: csrf.summary, findingCount: csrf.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'CSRF checks failed';
+            moduleStatuses.push({ module: 'CSRF_ACTIVE_SAFE', label: 'Active CSRF Token-Binding Verification', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'CSRF_ACTIVE_SAFE', label: 'Active CSRF Token-Binding Verification', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4c. Active Open Redirect Confirmation
+        if (approvedModules.has('OPEN_REDIRECT_ACTIVE_SAFE')) {
+          try {
+            const redirectRes = await runSafeOpenRedirectAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...redirectRes.findings);
+            summaries.push(redirectRes.summary);
+            scopeNotes.push(redirectRes.scopeNote);
+            testedParameters += redirectRes.testedParameters;
+            requestsSent += redirectRes.requestsSent;
+            tested.push(...redirectRes.tested);
+            moduleStatuses.push({ module: 'OPEN_REDIRECT_ACTIVE_SAFE', label: 'Active Open Redirect Confirmation', status: 'COMPLETED', summary: redirectRes.summary, findingCount: redirectRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Open redirect checks failed';
+            moduleStatuses.push({ module: 'OPEN_REDIRECT_ACTIVE_SAFE', label: 'Active Open Redirect Confirmation', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'OPEN_REDIRECT_ACTIVE_SAFE', label: 'Active Open Redirect Confirmation', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4d. Template & Command Injection Probes
+        if (approvedModules.has('INJECTION_PROBES_SAFE')) {
+          try {
+            const injectionRes = await runSafeInjectionProbesAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...injectionRes.findings);
+            summaries.push(injectionRes.summary);
+            scopeNotes.push(injectionRes.scopeNote);
+            testedParameters += injectionRes.testedParameters;
+            requestsSent += injectionRes.requestsSent;
+            tested.push(...injectionRes.tested);
+            moduleStatuses.push({ module: 'INJECTION_PROBES_SAFE', label: 'Template & Command Injection Probes', status: 'COMPLETED', summary: injectionRes.summary, findingCount: injectionRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Injection probes failed';
+            moduleStatuses.push({ module: 'INJECTION_PROBES_SAFE', label: 'Template & Command Injection Probes', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'INJECTION_PROBES_SAFE', label: 'Template & Command Injection Probes', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4e. Out-of-Band XXE Verification
+        if (approvedModules.has('XXE_PROBE_SAFE')) {
+          const xxeCallbackBaseUrl = config().SSRF_CALLBACK_BASE_URL;
+          if (!xxeCallbackBaseUrl) {
+            moduleStatuses.push({
+              module: 'XXE_PROBE_SAFE',
+              label: 'Out-of-Band XXE Verification',
+              status: 'CONFIGURATION_MISSING',
+              summary: 'SSRF_CALLBACK_BASE_URL is not configured in environment variables.',
+              findingCount: 0,
+            });
+          } else {
+            try {
+              const xxeRes = await runSafeXxeAssessment(
+                request.websiteUrl,
+                approvedScope,
+                xxeCallbackBaseUrl,
+                job.organizationId,
+                job.requestId,
+                [...discoveredApiSet],
+              );
+              rawFindings.push(...xxeRes.findings);
+              summaries.push(xxeRes.summary);
+              scopeNotes.push(xxeRes.scopeNote);
+              testedParameters += xxeRes.testedParameters;
+              requestsSent += xxeRes.requestsSent;
+              tested.push(...xxeRes.tested);
+              if (xxeRes.callbackId) callbackIds.push(xxeRes.callbackId);
+              moduleStatuses.push({
+                module: 'XXE_PROBE_SAFE',
+                label: 'Out-of-Band XXE Verification',
+                status: xxeRes.callbackReceived ? 'COMPLETED' : 'NOT_VERIFIED',
+                summary: xxeRes.summary,
+                findingCount: xxeRes.findings.length,
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message.slice(0, 240) : 'XXE callback check failed';
+              moduleStatuses.push({ module: 'XXE_PROBE_SAFE', label: 'Out-of-Band XXE Verification', status: 'ERROR', summary: msg, findingCount: 0 });
+            }
+          }
+        } else {
+          moduleStatuses.push({ module: 'XXE_PROBE_SAFE', label: 'Out-of-Band XXE Verification', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4f. Insecure File Upload Probe
+        if (approvedModules.has('FILE_UPLOAD_PROBE_SAFE')) {
+          try {
+            const uploadRes = await runSafeFileUploadAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...uploadRes.findings);
+            summaries.push(uploadRes.summary);
+            scopeNotes.push(uploadRes.scopeNote);
+            testedParameters += uploadRes.testedParameters;
+            requestsSent += uploadRes.requestsSent;
+            tested.push(...uploadRes.tested);
+            moduleStatuses.push({ module: 'FILE_UPLOAD_PROBE_SAFE', label: 'Insecure File Upload Probe', status: 'COMPLETED', summary: uploadRes.summary, findingCount: uploadRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'File upload probe failed';
+            moduleStatuses.push({ module: 'FILE_UPLOAD_PROBE_SAFE', label: 'Insecure File Upload Probe', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'FILE_UPLOAD_PROBE_SAFE', label: 'Insecure File Upload Probe', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
 
         // 5. API Authentication / IDOR Review
