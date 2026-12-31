@@ -572,6 +572,40 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       'Upgrade the affected library past the vulnerable version range and review each listed advisory for exploitability in this application\'s specific usage.',
   },
+  NO_DKIM: {
+    cwe: 'CWE-345: Insufficient Verification of Data Authenticity',
+    owasp: 'OWASP A07:2021 Identification and Authentication Failures',
+    cvssVector: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N',
+    attackerNarrative:
+      'No DKIM key was found at the common selectors probed, so receivers cannot cryptographically verify that mail claiming to be from this domain actually originated from it. Combined with weak SPF/DMARC, this makes convincing spoofed email (phishing of customers/staff) easier.',
+    developerRemediation:
+      'Publish a DKIM key and sign all outbound mail, then align it under DMARC. If DKIM already exists under a custom selector, confirm it and disregard this finding.',
+  },
+  TECH_STACK_FINGERPRINT: {
+    cwe: 'CWE-200: Exposure of Sensitive Information to an Unauthorized Actor',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    attackerNarrative:
+      'The site reveals which frameworks, servers and platforms it runs. This is reconnaissance: it tells an attacker exactly which known-vulnerability classes and default-credential/known-path attacks to try first.',
+    developerRemediation:
+      'Review whether each identifying signal needs to be externally visible; suppress unnecessary identifying headers, markers and generator tags.',
+  },
+  VERSION_BANNER_DISCLOSED: {
+    cwe: 'CWE-200: Exposure of Sensitive Information to an Unauthorized Actor',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N',
+    attackerNarrative:
+      'A response header discloses the exact software version. An attacker can match that precise build straight against published CVEs with no further probing, going directly to a known-working exploit.',
+    developerRemediation:
+      'Suppress or genericize version banners (e.g. nginx server_tokens off, remove X-Powered-By, unset X-AspNet-Version).',
+  },
+  SUBDOMAIN_INVENTORY: {
+    cwe: 'CWE-200: Exposure of Sensitive Information to an Unauthorized Actor',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    attackerNarrative:
+      'Certificate Transparency logs expose the domain\'s subdomains. Each one (staging, admin, legacy, dev) widens the attack surface — forgotten or unpatched hosts are a classic initial foothold, discoverable here with no traffic sent to the target.',
+    developerRemediation:
+      'Confirm every externally-resolvable subdomain is intentional and maintained; decommission or firewall off staging/legacy hosts that should not be internet-facing.',
+  },
 };
 
 /** Prefix fallbacks so every finding class still gets professional framing. */

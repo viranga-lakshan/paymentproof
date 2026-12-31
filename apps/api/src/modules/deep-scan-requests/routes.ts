@@ -973,6 +973,8 @@ function extraModuleFlags(row: { approvedModules?: unknown; requestedModules?: u
     sriCheckEnabled: active.includes('SRI_CHECK_SAFE'),
     scriptChangeMonitorEnabled: active.includes('SCRIPT_CHANGE_MONITOR_SAFE'),
     dependencyCveCheckEnabled: active.includes('DEPENDENCY_CVE_CHECK_SAFE'),
+    techFingerprintEnabled: active.includes('TECH_FINGERPRINT_SAFE'),
+    subdomainEnumEnabled: active.includes('SUBDOMAIN_ENUM_SAFE'),
   };
 }
 
@@ -1000,6 +1002,8 @@ const adminConfigSchema = z.object({
   sriCheckEnabled: z.boolean().optional(),
   scriptChangeMonitorEnabled: z.boolean().optional(),
   dependencyCveCheckEnabled: z.boolean().optional(),
+  techFingerprintEnabled: z.boolean().optional(),
+  subdomainEnumEnabled: z.boolean().optional(),
   // Dedicated, admin-only, MFA-gated confirmation that this specific website
   // is a non-production environment whose owner authorized active cart
   // quantity/price/discount tampering probes. Setting this true is what also
@@ -1080,6 +1084,8 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(input.sriCheckEnabled ?? extraModuleFlags(found).sriCheckEnabled ? ['SRI_CHECK_SAFE'] : []),
     ...(input.scriptChangeMonitorEnabled ?? extraModuleFlags(found).scriptChangeMonitorEnabled ? ['SCRIPT_CHANGE_MONITOR_SAFE'] : []),
     ...(input.dependencyCveCheckEnabled ?? extraModuleFlags(found).dependencyCveCheckEnabled ? ['DEPENDENCY_CVE_CHECK_SAFE'] : []),
+    ...(input.techFingerprintEnabled ?? extraModuleFlags(found).techFingerprintEnabled ? ['TECH_FINGERPRINT_SAFE'] : []),
+    ...(input.subdomainEnumEnabled ?? extraModuleFlags(found).subdomainEnumEnabled ? ['SUBDOMAIN_ENUM_SAFE'] : []),
   ];
   await prisma.deepScanRequest.update({
     where: { id: found.id },

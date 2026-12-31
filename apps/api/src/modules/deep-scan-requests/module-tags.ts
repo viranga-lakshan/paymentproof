@@ -112,4 +112,13 @@ export const IMPLEMENTED_DEEP_SCAN_MODULES: readonly string[] = [
   // lookup is the tool's own research request, not a request to the target.
   // See dependency-cve-check.ts.
   'DEPENDENCY_CVE_CHECK_SAFE',
+  // Passive technology fingerprinting: single homepage fetch, identifies the
+  // stack from response headers, Set-Cookie names, meta generator and body
+  // signatures, and flags disclosed version banners. See tech-fingerprint.ts.
+  'TECH_FINGERPRINT_SAFE',
+  // Passive subdomain enumeration via Certificate Transparency logs (crt.sh),
+  // capped at 100 names with a bounded DNS-resolution confirmation. Never
+  // HTTP-probes a discovered subdomain; the crt.sh lookup is the tool's own
+  // research request, not a request to the target. See subdomain-enum.ts.
+  'SUBDOMAIN_ENUM_SAFE',
 ];

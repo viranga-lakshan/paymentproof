@@ -332,12 +332,33 @@ export async function dnsModule(host: string): Promise<ScanModule> {
       data[key] = [];
     }
   }
+  // DKIM keys are published at <selector>._domainkey.<domain>, and the
+  // selector is chosen by the sender with no central registry, so we can only
+  // probe a small bounded set of the selectors common mail providers use. A
+  // hit proves DKIM is configured; a miss across all of them is only weak
+  // evidence of absence (a custom selector would be missed), so the "no DKIM"
+  // finding is reported at low severity, consistent with NO_SPF/NO_DMARC.
+  const DKIM_SELECTORS = ['default', 'google', 'selector1', 'selector2', 'k1', 'dkim', 'mail', 's1', 's2'];
+  const dkimSelectorsFound: string[] = [];
+  for (const selector of DKIM_SELECTORS) {
+    try {
+      const records = await dns.resolveTxt(`${selector}._domainkey.${host}`);
+      const joined = records.map((r) => r.join('').trim());
+      if (joined.some((r) => /\bv=DKIM1\b/i.test(r) || /\bp=[A-Za-z0-9+/]/.test(r))) {
+        dkimSelectorsFound.push(selector);
+      }
+    } catch {
+      // Selector not published; continue probing the rest of the bounded list.
+    }
+  }
+  data.dkimSelectors = dkimSelectorsFound;
   const txt = (data.txt as string[][]) ?? [];
   const dmarc = (data.dmarc as string[][]) ?? [];
   const spfRecords = txt.map((r) => r.join('').trim()).filter((r) => /^v=spf1\b/i.test(r));
   const dmarcRecords = dmarc.map((r) => r.join('').trim()).filter((r) => /^v=dmarc1\b/i.test(r));
   const hasSpf = spfRecords.length > 0;
   const hasDmarc = dmarcRecords.length > 0;
+  const hasDkim = dkimSelectorsFound.length > 0;
   if (spfRecords.length > 1) {
     findings.push({
       code: 'MULTIPLE_SPF_RECORDS',
@@ -375,6 +396,9 @@ export async function dnsModule(host: string): Promise<ScanModule> {
   }
   if (!hasDmarc) {
     findings.push({ code: 'NO_DMARC', title: 'No DMARC record found', severity: 'LOW', confidence: 'observed', description: 'No DMARC record (_dmarc TXT) was found for this domain.', recommendation: 'Publish a DMARC policy to control handling of unauthenticated email claiming this domain.' });
+  }
+  if (!hasDkim) {
+    findings.push({ code: 'NO_DKIM', title: 'No DKIM record found at common selectors', severity: 'LOW', confidence: 'observed', description: `No DKIM key (v=DKIM1 TXT at <selector>._domainkey.${host}) was found at any of the common selectors probed (${DKIM_SELECTORS.join(', ')}). DKIM signing lets receivers cryptographically verify a message genuinely came from this domain; without it, SPF and DMARC alignment are weaker. A custom selector would not be detected by this bounded probe.`, recommendation: 'Publish a DKIM key and sign outbound mail. If DKIM is already configured under a custom selector, no action is needed.', evidence: { selectorsProbed: DKIM_SELECTORS.length } });
   }
   return { module: 'dns', summary: `${(data.a as string[] | undefined)?.length ?? 0} A, ${(data.ns as string[] | undefined)?.length ?? 0} NS record(s)`, findings, data };
 }
