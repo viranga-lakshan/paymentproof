@@ -1,6 +1,7 @@
 import { prisma, type Prisma } from '@paymentproof/database';
 import { httpUrlSchema, z } from '@paymentproof/validation';
 import { IMPLEMENTED_DEEP_SCAN_MODULES } from './module-tags';
+import { effectiveRunMode, fullTierModules } from './run-mode';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import ipaddr from 'ipaddr.js';
@@ -187,6 +188,9 @@ async function loadAssessmentReportInput(runId: string, orgId: string | null): P
     browserAssessment,
     credentialVerification,
     executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
+    runMode: result.runMode === 'PASSIVE' || result.runMode === 'SAFE_ACTIVE' || result.runMode === 'FULL'
+      ? result.runMode
+      : (moduleStatuses ? effectiveRunMode(moduleStatuses.map((m) => m.module)) : undefined),
     findings,
   };
   return { run, input };
@@ -920,8 +924,10 @@ deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async 
         ...row,
         discoveredApiEndpoints,
         latestRun,
-        securityConfig: cfg ? { ...serializeMaskedWebsiteConfig(cfg), ...extraModuleFlags(row) } : {
+        securityConfig: cfg ? { ...serializeMaskedWebsiteConfig(cfg), ...extraModuleFlags(row), runMode: effectiveRunMode(row.approvedModules), fullTierModules: fullTierModules(row.approvedModules) } : {
           ...extraModuleFlags(row),
+          runMode: effectiveRunMode(row.approvedModules),
+          fullTierModules: fullTierModules(row.approvedModules),
           requestId: row.id,
           passiveScanId: null,
           sqlInjectionEnabled: Boolean(row.approvedModules?.includes('SQL_INJECTION_SAFE')),
@@ -1037,7 +1043,7 @@ deepScanRequestsRouter.get('/admin/:id/config', requireAuth(), requirePlatformAd
   const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
   if (!found) throw notFound('Deep scan request');
   const cfg = await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
-  res.json({ config: { ...serializeMaskedWebsiteConfig(cfg), ...extraModuleFlags(found) } });
+  res.json({ config: { ...serializeMaskedWebsiteConfig(cfg), ...extraModuleFlags(found), runMode: effectiveRunMode(found.approvedModules), fullTierModules: fullTierModules(found.approvedModules) } });
 });
 
 deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -1117,7 +1123,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     organizationId: found.organizationId,
     metadata: { requestId: found.id, modulesList, approvedScope: scope },
   });
-  res.json({ config: { ...serializeMaskedWebsiteConfig(updated), ...extraModuleFlags({ approvedModules: modulesList, requestedModules: modulesList }) } });
+  res.json({ config: { ...serializeMaskedWebsiteConfig(updated), ...extraModuleFlags({ approvedModules: modulesList, requestedModules: modulesList }), runMode: effectiveRunMode(modulesList), fullTierModules: fullTierModules(modulesList) } });
 });
 
 const optionalApiPath = z
@@ -1536,6 +1542,22 @@ deepScanRequestsRouter.post('/admin/:id/start-orchestration', publicScanLimiter,
   if (found.status !== 'APPROVED' || !found.expiresAt || found.expiresAt <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'Approve the website before starting the orchestrated security workflow');
   }
+  // Safety constraint #3: the run mode is derived from the approved modules and
+  // is NEVER auto-escalated. A FULL-mode run (destructive / payment-mutating
+  // testing) may only be queued with an explicit, one-time, per-host operator
+  // confirmation in the request body. SAFE_ACTIVE / PASSIVE runs need nothing
+  // extra, so existing callers are unaffected.
+  const runMode = effectiveRunMode(found.approvedModules);
+  if (runMode === 'FULL') {
+    const confirmed = req.body?.fullModeConfirmed === true;
+    const confirmedHost = typeof req.body?.confirmedHost === 'string' ? req.body.confirmedHost.trim().toLowerCase() : '';
+    if (!confirmed || confirmedHost !== found.websiteHost.toLowerCase()) {
+      throw unprocessable(
+        'FULL_MODE_CONFIRMATION_REQUIRED',
+        `Active destructive/payment testing is enabled for ${found.websiteHost}. Owner-approved? Re-send with { "fullModeConfirmed": true, "confirmedHost": "${found.websiteHost}" } to start this FULL-mode run.`,
+      );
+    }
+  }
   const runId = randomUUID();
   const queued = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
     'INSERT INTO "DeepScanRun" ("id","requestId","organizationId","status") VALUES ($1::uuid,$2::uuid,$3::uuid,\'QUEUED\') ON CONFLICT DO NOTHING RETURNING "id"',
@@ -1547,9 +1569,14 @@ deepScanRequestsRouter.post('/admin/:id/start-orchestration', publicScanLimiter,
     entityType: 'DeepScanRun',
     entityId: runId,
     organizationId: found.organizationId,
-    metadata: { requestId: found.id, websiteHost: found.websiteHost },
+    metadata: {
+      requestId: found.id,
+      websiteHost: found.websiteHost,
+      runMode,
+      ...(runMode === 'FULL' ? { fullModeConfirmed: true, fullTierModules: fullTierModules(found.approvedModules) } : {}),
+    },
   });
-  res.status(202).json({ run: { id: runId, status: 'QUEUED' } });
+  res.status(202).json({ run: { id: runId, status: 'QUEUED', runMode } });
 });
 
 deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requirePlatformAdmin, async (req, res) => {

@@ -44,6 +44,8 @@ type MaskedConfig = {
   clickjackingActiveEnabled?: boolean;
   refundAbuseTestEnabled?: boolean;
   workflowBypassTestEnabled?: boolean;
+  runMode?: 'PASSIVE' | 'SAFE_ACTIVE' | 'FULL';
+  fullTierModules?: string[];
   approvedScope: string[];
   dbConnectionTimeoutMs: number;
   ssrfCallbackServiceConfigured: boolean;
@@ -667,10 +669,17 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     },
   });
 
+  const isFullMode = cfg?.runMode === 'FULL';
+  const [fullModeConfirmed, setFullModeConfirmed] = React.useState(false);
   const startOrchestration = useMutation({
-    mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/start-orchestration`, { method: 'POST', org: false, body: {} }),
+    mutationFn: () => api(`/deep-scan-requests/admin/${item.id}/start-orchestration`, {
+      method: 'POST',
+      org: false,
+      body: isFullMode ? { fullModeConfirmed: true, confirmedHost: item.websiteHost } : {},
+    }),
     onSuccess: async () => {
       setFeedback('Orchestrated security workflow queued.');
+      setFullModeConfirmed(false);
       await onUpdated();
     },
   });
@@ -762,11 +771,31 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <Field id={`${item.id}-cfg-scope`} label="Approved testing scope"><Input value={approvedScopeText} onChange={(e) => setApprovedScopeText(e.target.value)} /></Field>
             <Field id={`${item.id}-cfg-timeout`} label="DB statement timeout (ms)"><Input type="number" min={1000} max={15000} value={dbTimeoutMs} onChange={(e) => setDbTimeoutMs(Number(e.target.value))} /></Field>
           </div>
+          {item.status === 'APPROVED' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface/60 px-2 py-1 text-[11px] text-muted">
+              <span>
+                Run mode: <strong className={isFullMode ? 'text-amber-300' : 'text-fg'}>{cfg?.runMode ?? 'PASSIVE'}</strong>
+                {isFullMode && cfg?.fullTierModules && cfg.fullTierModules.length > 0 ? ` — ${cfg.fullTierModules.join(', ')}` : ''}
+              </span>
+            </div>
+          )}
+          {item.status === 'APPROVED' && isFullMode && !isRunActive && (
+            <div className="space-y-1 rounded-md border border-red-600/50 bg-red-950/25 p-2">
+              <label className="flex items-start gap-2 text-xs font-medium text-red-200">
+                <input type="checkbox" className="mt-0.5" checked={fullModeConfirmed} onChange={(e) => setFullModeConfirmed(e.target.checked)} />
+                <span>Active destructive/payment testing is enabled for <strong>{item.websiteHost}</strong>. Owner-approved?</span>
+              </label>
+              <p className="text-[11px] leading-snug text-red-200/80">
+                This is a FULL-mode run: it performs state-changing payment / checkout-adjacent probes. Confirm one time, per host, that the website
+                owner has authorized destructive testing on <strong>{item.websiteHost}</strong> before starting.
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button size="sm" variant="secondary" loading={saveConfig.isPending} onClick={() => saveConfig.mutate()}>Save details &amp; module config</Button>
             {item.status === 'APPROVED' && (
-              <Button size="sm" loading={startOrchestration.isPending || isRunActive} disabled={startOrchestration.isPending || isRunActive} onClick={() => startOrchestration.mutate()}>
-                <Play className="size-3.5" /> {latestRun?.status === 'QUEUED' ? 'Queued...' : latestRun?.status === 'RUNNING' ? 'Scan running...' : 'Start orchestrated scan'}
+              <Button size="sm" loading={startOrchestration.isPending || isRunActive} disabled={startOrchestration.isPending || isRunActive || (isFullMode && !fullModeConfirmed)} onClick={() => startOrchestration.mutate()}>
+                <Play className="size-3.5" /> {latestRun?.status === 'QUEUED' ? 'Queued...' : latestRun?.status === 'RUNNING' ? 'Scan running...' : isFullMode ? 'Start FULL-mode scan' : 'Start orchestrated scan'}
               </Button>
             )}
           </div>

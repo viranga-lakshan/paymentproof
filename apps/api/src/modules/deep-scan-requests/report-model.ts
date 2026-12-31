@@ -850,6 +850,8 @@ export interface ReportSummary {
   counts: { confirmed: number; potential: number; informational: number; bySeverity: Record<ReportSeverity, number> };
   executiveSummary: string;
   topRisks: string[];
+  /** Most intrusive tier the scan was permitted to perform (safety constraint #3). */
+  runMode?: 'PASSIVE' | 'SAFE_ACTIVE' | 'FULL';
 }
 
 /** Confirmed findings weigh full; potential weighs half; informational contributes nothing to risk. */
@@ -860,7 +862,7 @@ function riskContribution(f: EnrichedFinding): number {
   return 0;
 }
 
-export function buildReportSummary(enriched: EnrichedFinding[], context: { host: string; environment?: string }): ReportSummary {
+export function buildReportSummary(enriched: EnrichedFinding[], context: { host: string; environment?: string; runMode?: 'PASSIVE' | 'SAFE_ACTIVE' | 'FULL' }): ReportSummary {
   const bySeverity: Record<ReportSeverity, number> = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFORMATIONAL: 0 };
   let confirmed = 0;
   let potential = 0;
@@ -908,6 +910,7 @@ export function buildReportSummary(enriched: EnrichedFinding[], context: { host:
     counts: { confirmed, potential, informational, bySeverity },
     executiveSummary,
     topRisks,
+    runMode: context.runMode,
   };
 }
 
