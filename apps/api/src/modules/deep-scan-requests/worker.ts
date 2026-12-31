@@ -28,6 +28,8 @@ import { runMutatingAuthorizationChecks } from './mutating-authz-tests';
 import { runPasswordResetChecks } from './password-reset-checks';
 import { runWebhookSecurityTests } from './webhook-security-tests';
 import { runCouponAbuseTest } from './coupon-abuse-test';
+import { runRefundAbuseTest } from './refund-abuse-test';
+import { runWorkflowBypassTest } from './workflow-bypass-test';
 import { runRaceConditionTests } from './race-condition-tests';
 import { runGraphqlAuthorizationChecks } from './graphql-authz-tests';
 import { runApiRateLimitProbe } from './api-rate-limit-probe';
@@ -36,6 +38,8 @@ import { runScriptChangeMonitor, type ScriptBaselineEntry } from './script-chang
 import { runDependencyCveCheck } from './dependency-cve-check';
 import { runTechFingerprint } from './tech-fingerprint';
 import { runSubdomainEnum } from './subdomain-enum';
+import { runStoredXssAssessment } from './stored-xss';
+import { runClickjackingActiveCheck } from './clickjacking-active';
 import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
@@ -549,10 +553,78 @@ export function startDeepScanWorker(): () => Promise<void> {
           moduleStatuses.push({ module: 'PAYMENT_RACE_CONDITION_TEST', label: 'Coupon Race-Condition Test', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
 
+        if (approvedModules.has('PAYMENT_REFUND_ABUSE_TEST')) {
+          try {
+            const refundRes = await runRefundAbuseTest({
+              baseUrl: request.websiteUrl,
+              approvedScope,
+              refundRequestPath: decryptedApiConfig?.refundRequestPath,
+              refundTestOrderReference: decryptedApiConfig?.refundTestOrderReference,
+              refundOrderFieldName: decryptedApiConfig?.refundOrderFieldName,
+              refundAmountFieldName: decryptedApiConfig?.refundAmountFieldName,
+              refundOrderTotal: decryptedApiConfig?.refundOrderTotal,
+              authConfig: decryptedApiConfig,
+              activeTamperingAuthorized: paymentBusinessLogicAuthorized,
+            });
+            rawFindings.push(...refundRes.findings);
+            summaries.push(refundRes.summary);
+            scopeNotes.push(refundRes.scopeNote);
+            requestsSent += refundRes.requestsSent;
+            moduleStatuses.push({
+              module: 'PAYMENT_REFUND_ABUSE_TEST',
+              label: 'Refund-Logic Abuse Test',
+              status: paymentBusinessLogicAuthorized ? 'COMPLETED' : 'NOT_TESTED',
+              summary: refundRes.summary,
+              findingCount: refundRes.findings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Refund abuse test failed';
+            const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+            moduleStatuses.push({ module: 'PAYMENT_REFUND_ABUSE_TEST', label: 'Refund-Logic Abuse Test', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'PAYMENT_REFUND_ABUSE_TEST', label: 'Refund-Logic Abuse Test', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        if (approvedModules.has('WORKFLOW_BYPASS_TEST')) {
+          try {
+            const workflowRes = await runWorkflowBypassTest({
+              baseUrl: request.websiteUrl,
+              approvedScope,
+              workflowLaterStepPath: decryptedApiConfig?.workflowLaterStepPath,
+              workflowLaterStepMethod: decryptedApiConfig?.workflowLaterStepMethod,
+              workflowStepBodyTemplate: decryptedApiConfig?.workflowStepBodyTemplate,
+              authConfig: decryptedApiConfig,
+              activeTamperingAuthorized: paymentBusinessLogicAuthorized,
+            });
+            rawFindings.push(...workflowRes.findings);
+            summaries.push(workflowRes.summary);
+            scopeNotes.push(workflowRes.scopeNote);
+            requestsSent += workflowRes.requestsSent;
+            moduleStatuses.push({
+              module: 'WORKFLOW_BYPASS_TEST',
+              label: 'Workflow Step-Order Bypass Test',
+              status: paymentBusinessLogicAuthorized ? 'COMPLETED' : 'NOT_TESTED',
+              summary: workflowRes.summary,
+              findingCount: workflowRes.findings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Workflow bypass test failed';
+            const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+            moduleStatuses.push({ module: 'WORKFLOW_BYPASS_TEST', label: 'Workflow Step-Order Bypass Test', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'WORKFLOW_BYPASS_TEST', label: 'Workflow Step-Order Bypass Test', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
         // 2. SQL Injection Testing
         if (approvedModules.has('SQL_INJECTION_SAFE')) {
           try {
-            const sqli = await runSafeSqlInjectionAssessment(request.websiteUrl, approvedScope);
+            const sqli = await runSafeSqlInjectionAssessment(request.websiteUrl, approvedScope, {
+              postPath: decryptedApiConfig?.sqlInjectionPostPath,
+              postField: decryptedApiConfig?.sqlInjectionPostField,
+              authConfig: decryptedApiConfig,
+            });
             rawFindings.push(...sqli.findings);
             summaries.push(sqli.summary);
             scopeNotes.push(sqli.scopeNote);
@@ -838,6 +910,61 @@ export function startDeepScanWorker(): () => Promise<void> {
           }
         } else {
           moduleStatuses.push({ module: 'SUBDOMAIN_ENUM_SAFE', label: 'Passive Subdomain Enumeration', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4l. Stored (persistent) XSS verification (SAFE_ACTIVE)
+        if (approvedModules.has('STORED_XSS_SAFE')) {
+          try {
+            const storedXss = await runStoredXssAssessment({
+              baseUrl: request.websiteUrl,
+              approvedScope,
+              submitPath: decryptedApiConfig?.storedXssSubmitPath,
+              viewPath: decryptedApiConfig?.storedXssViewPath,
+              fieldName: decryptedApiConfig?.storedXssFieldName,
+              authConfig: decryptedApiConfig,
+            });
+            rawFindings.push(...storedXss.findings);
+            summaries.push(storedXss.summary);
+            scopeNotes.push(storedXss.scopeNote);
+            testedParameters += storedXss.testedParameters;
+            requestsSent += storedXss.requestsSent;
+            tested.push(...(storedXss.tested as Array<Record<string, string | number>>));
+            moduleStatuses.push({ module: 'STORED_XSS_SAFE', label: 'Stored XSS Verification', status: 'COMPLETED', summary: storedXss.summary, findingCount: storedXss.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Stored XSS test failed';
+            const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+            moduleStatuses.push({ module: 'STORED_XSS_SAFE', label: 'Stored XSS Verification', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'STORED_XSS_SAFE', label: 'Stored XSS Verification', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4m. Active clickjacking confirmation (SAFE_ACTIVE, browser-confirmed)
+        if (approvedModules.has('CLICKJACKING_ACTIVE_SAFE')) {
+          try {
+            const clickjack = await runClickjackingActiveCheck({
+              targetUrl: request.websiteUrl,
+              approvedScope,
+              allowPrivateNetworks: isLabHostAllowed(new URL(request.websiteUrl).hostname),
+            });
+            rawFindings.push(...clickjack.findings);
+            summaries.push(clickjack.summary);
+            scopeNotes.push(clickjack.scopeNote);
+            requestsSent += clickjack.requestsSent;
+            tested.push(...(clickjack.tested as Array<Record<string, string | number>>));
+            moduleStatuses.push({
+              module: 'CLICKJACKING_ACTIVE_SAFE',
+              label: 'Active Clickjacking Confirmation',
+              status: clickjack.status === 'COMPLETED' ? 'COMPLETED' : clickjack.status === 'BLOCKED' ? 'BLOCKED' : 'FAILED',
+              summary: clickjack.summary,
+              findingCount: clickjack.findings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Clickjacking active check failed';
+            moduleStatuses.push({ module: 'CLICKJACKING_ACTIVE_SAFE', label: 'Active Clickjacking Confirmation', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'CLICKJACKING_ACTIVE_SAFE', label: 'Active Clickjacking Confirmation', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
 
         // 5. API Authentication / IDOR Review

@@ -1,6 +1,7 @@
 import { prisma } from '@paymentproof/database';
 import { describe, expect, it } from 'vitest';
 import { call, createLegacyTestApp, enableMfa, inDays, signupWithOrg as baseSignupWithOrg, startLabSite, targetInput, type Client } from './helpers';
+import { runAssessment } from '../src/modules/assessments/engine';
 
 const legacyApp = createLegacyTestApp();
 const signupWithOrg = (orgName?: string) => baseSignupWithOrg(orgName, legacyApp);
@@ -69,6 +70,7 @@ describe('deep-assessment execution engine', () => {
       const a = created.body.assessment;
       await call(c, 'post', `/api/v1/assessments/${a.id}/approve`, { attestationText: 'Scope and window reviewed for this deep assessment.' }).expect(200);
       await call(c, 'post', `/api/v1/assessments/${a.id}/start`).expect(200);
+      await runAssessment(a.id);
 
       const finished = await waitForAssessment(c, a.id, 'COMPLETED');
       const jobs = finished.scanJobs as Array<{ method: string; status: string }>;
@@ -111,6 +113,7 @@ describe('deep-assessment execution engine', () => {
       const a = created.body.assessment;
       await call(c, 'post', `/api/v1/assessments/${a.id}/approve`, { attestationText: 'Retest after remediation.' }).expect(200);
       await call(c, 'post', `/api/v1/assessments/${a.id}/start`).expect(200);
+      await runAssessment(a.id);
       await waitForAssessment(c, a.id, 'COMPLETED');
 
       const ppTests = await prisma.paymentTest.findMany({ where: { assessmentId: a.id } });
@@ -151,6 +154,7 @@ describe('deep-assessment execution engine', () => {
         const a = createdA.body.assessment;
         await call(c, 'post', `/api/v1/assessments/${a.id}/approve`, { attestationText: 'Scope and window reviewed and approved.' }).expect(200);
         await call(c, 'post', `/api/v1/assessments/${a.id}/start`).expect(200);
+      await runAssessment(a.id);
         await waitForAssessment(c, a.id, 'COMPLETED');
 
         const ppTests = await prisma.paymentTest.findMany({ where: { assessmentId: a.id } });

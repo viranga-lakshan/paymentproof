@@ -975,6 +975,10 @@ function extraModuleFlags(row: { approvedModules?: unknown; requestedModules?: u
     dependencyCveCheckEnabled: active.includes('DEPENDENCY_CVE_CHECK_SAFE'),
     techFingerprintEnabled: active.includes('TECH_FINGERPRINT_SAFE'),
     subdomainEnumEnabled: active.includes('SUBDOMAIN_ENUM_SAFE'),
+    storedXssEnabled: active.includes('STORED_XSS_SAFE'),
+    clickjackingActiveEnabled: active.includes('CLICKJACKING_ACTIVE_SAFE'),
+    refundAbuseTestEnabled: active.includes('PAYMENT_REFUND_ABUSE_TEST'),
+    workflowBypassTestEnabled: active.includes('WORKFLOW_BYPASS_TEST'),
   };
 }
 
@@ -1004,6 +1008,10 @@ const adminConfigSchema = z.object({
   dependencyCveCheckEnabled: z.boolean().optional(),
   techFingerprintEnabled: z.boolean().optional(),
   subdomainEnumEnabled: z.boolean().optional(),
+  storedXssEnabled: z.boolean().optional(),
+  clickjackingActiveEnabled: z.boolean().optional(),
+  refundAbuseTestEnabled: z.boolean().optional(),
+  workflowBypassTestEnabled: z.boolean().optional(),
   // Dedicated, admin-only, MFA-gated confirmation that this specific website
   // is a non-production environment whose owner authorized active cart
   // quantity/price/discount tampering probes. Setting this true is what also
@@ -1086,6 +1094,10 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(input.dependencyCveCheckEnabled ?? extraModuleFlags(found).dependencyCveCheckEnabled ? ['DEPENDENCY_CVE_CHECK_SAFE'] : []),
     ...(input.techFingerprintEnabled ?? extraModuleFlags(found).techFingerprintEnabled ? ['TECH_FINGERPRINT_SAFE'] : []),
     ...(input.subdomainEnumEnabled ?? extraModuleFlags(found).subdomainEnumEnabled ? ['SUBDOMAIN_ENUM_SAFE'] : []),
+    ...(input.storedXssEnabled ?? extraModuleFlags(found).storedXssEnabled ? ['STORED_XSS_SAFE'] : []),
+    ...(input.clickjackingActiveEnabled ?? extraModuleFlags(found).clickjackingActiveEnabled ? ['CLICKJACKING_ACTIVE_SAFE'] : []),
+    ...(input.refundAbuseTestEnabled ?? extraModuleFlags(found).refundAbuseTestEnabled ? ['PAYMENT_REFUND_ABUSE_TEST'] : []),
+    ...(input.workflowBypassTestEnabled ?? extraModuleFlags(found).workflowBypassTestEnabled ? ['WORKFLOW_BYPASS_TEST'] : []),
   ];
   await prisma.deepScanRequest.update({
     where: { id: found.id },
@@ -1155,6 +1167,19 @@ const adminApiCredsSchema = z.object({
   graphqlCrossTenantOperationIsMutation: z.boolean().optional(),
   graphqlAdminOperation: z.string().trim().min(1).max(4000).optional(),
   graphqlAdminOperationIsMutation: z.boolean().optional(),
+  storedXssSubmitPath: optionalApiPath,
+  storedXssViewPath: optionalApiPath,
+  storedXssFieldName: z.string().trim().min(1).max(100).optional(),
+  sqlInjectionPostPath: optionalApiPath,
+  sqlInjectionPostField: z.string().trim().min(1).max(100).optional(),
+  refundRequestPath: optionalApiPath,
+  refundTestOrderReference: z.string().trim().min(1).max(200).optional(),
+  refundOrderFieldName: z.string().trim().min(1).max(100).optional(),
+  refundAmountFieldName: z.string().trim().min(1).max(100).optional(),
+  refundOrderTotal: z.number().nonnegative().max(1_000_000_000).optional(),
+  workflowLaterStepPath: optionalApiPath,
+  workflowLaterStepMethod: z.enum(['POST', 'PUT', 'PATCH']).optional(),
+  workflowStepBodyTemplate: z.string().trim().min(1).max(4000).optional(),
 });
 
 deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -1215,6 +1240,19 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     graphqlCrossTenantOperationIsMutation: input.graphqlCrossTenantOperationIsMutation ?? prev?.graphqlCrossTenantOperationIsMutation,
     graphqlAdminOperation: input.graphqlAdminOperation || prev?.graphqlAdminOperation,
     graphqlAdminOperationIsMutation: input.graphqlAdminOperationIsMutation ?? prev?.graphqlAdminOperationIsMutation,
+    storedXssSubmitPath: input.storedXssSubmitPath || prev?.storedXssSubmitPath,
+    storedXssViewPath: input.storedXssViewPath || prev?.storedXssViewPath,
+    storedXssFieldName: input.storedXssFieldName || prev?.storedXssFieldName,
+    sqlInjectionPostPath: input.sqlInjectionPostPath || prev?.sqlInjectionPostPath,
+    sqlInjectionPostField: input.sqlInjectionPostField || prev?.sqlInjectionPostField,
+    refundRequestPath: input.refundRequestPath || prev?.refundRequestPath,
+    refundTestOrderReference: input.refundTestOrderReference || prev?.refundTestOrderReference,
+    refundOrderFieldName: input.refundOrderFieldName || prev?.refundOrderFieldName,
+    refundAmountFieldName: input.refundAmountFieldName || prev?.refundAmountFieldName,
+    refundOrderTotal: input.refundOrderTotal ?? prev?.refundOrderTotal,
+    workflowLaterStepPath: input.workflowLaterStepPath || prev?.workflowLaterStepPath,
+    workflowLaterStepMethod: input.workflowLaterStepMethod || prev?.workflowLaterStepMethod,
+    workflowStepBodyTemplate: input.workflowStepBodyTemplate || prev?.workflowStepBodyTemplate,
   });
   const updated = await prisma.websiteSecurityConfig.update({
     where: { requestId: found.id },

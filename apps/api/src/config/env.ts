@@ -20,6 +20,12 @@ const schema = z.object({
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(12),
   SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(1440).default(120),
   REQUIRE_MFA_FOR_PRIVILEGED: bool.default(true),
+  // Fire-and-forget execution of an assessment's scan jobs from POST
+  // /assessments/:id/start. Defaults on for real deployments; tests set it
+  // false and drive runAssessment() explicitly so lifecycle assertions (e.g.
+  // cancelling a RUNNING assessment) are deterministic rather than racing the
+  // background run.
+  AUTO_RUN_ASSESSMENTS: bool.default(true),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   ALLOW_LOCAL_LAB: bool,
   LAB_ALLOWED_HOSTS: z
