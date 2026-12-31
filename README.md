@@ -20,14 +20,18 @@ PaymentProof is a website security assessment platform for software development 
 | 3 | Public website scanner (HTTP, TLS, headers, cookies, JS inventory, crawl, public API discovery) | Implemented passive baseline and PostgreSQL-backed leased deep-scan queue; dedicated worker deployment and operator retry controls remain outstanding |
 | 4 | Payment research lab (synthetic merchant, orders, webhook events, PP-001…PP-012) | Synthetic lab implemented; PP-010/PP-011 are explicit policy simulations; Stripe/PayHere sandbox checkout and signed webhook adapters added |
 | 5 | Payment security engine and provider adapters | Mock checks plus Stripe test-mode / PayHere sandbox adapters; requires deployment sandbox credentials and webhook URLs; production payment processing is not supported |
-| 6 | Evidence center, findings, risk scoring, PDF/JSON/CSV reports | Deep-scan PDF snapshots stored in PostgreSQL with SHA-256 hashes; retest parent linkage and finding-code deltas implemented; advanced evidence diff remains outstanding |
+| 6 | Evidence center, findings, risk scoring, PDF / JSON / SARIF reports | Deep-scan PDF snapshots stored in PostgreSQL with SHA-256 hashes; machine-readable JSON and SARIF 2.1.0 export implemented; retest parent linkage and finding-code deltas implemented; advanced evidence diff remains outstanding |
 | 7 | Notifications, invitations, API keys, subscription plans | Existing schema/foundation; end-to-end workflows require further implementation |
 | 8 | Hardening: Redis rate-limit store, CSP, lint and regression coverage | In progress; current branch changes have not been build/typecheck/test validated |
 | 9 | Production deployment, monitoring (OpenTelemetry), backups | Partially scaffolded (Dockerfiles, Compose, Nginx, CI) |
 
 The public Website Scanner is available from the dashboard and runs independently of target registration, domain verification, and target approval. Deep payment assessments remain a separate controlled workflow; unfinished modules are labelled by phase.
 
-Recent security-engine improvements on this branch include stricter HSTS/CSP posture checks, correct DMARC lookup at `_dmarc.<domain>`, SPF duplicate/permissive-policy indicators, heuristic same-asset XSS source/sink correlation, and atomic mock payment settlement with database-backed event and transaction uniqueness. The branch also includes a leased PostgreSQL deep-scan queue and a dashboard for approved SQL assessments and stored results. A separately requested and approved reflected-input module uses only an inert custom HTML element. SSRF verification sends a unique external callback URL only to eligible public GET parameters and never probes private/internal addresses. Live API authorization checks use three read-only GET requests and owner-provided two-tenant test tokens; PostgreSQL metadata review is catalog-only, TLS-only and host-allowlisted. Deep-scan PDF snapshots are stored with SHA-256 integrity hashes, and retests track new/persistent/resolved finding codes. Stripe and PayHere integrations are sandbox-only. These are code changes only; no tests, builds, typechecks, migrations or live target scans have been run for this update.
+Recent security-engine improvements include stricter HSTS/CSP posture checks, correct DMARC lookup at `_dmarc.<domain>`, SPF duplicate/permissive-policy indicators, a bounded DKIM selector probe, heuristic same-asset XSS source/sink correlation, and atomic mock payment settlement with database-backed event and transaction uniqueness. A leased PostgreSQL deep-scan queue backs a dashboard for approved assessments and stored results.
+
+The deep-scan engine now covers the full A–I capability set behind per-module admin approval: active CSRF token-binding, active open-redirect, template/OS injection probes, out-of-band XXE, insecure file-upload, active clickjacking and stored-XSS checks; mutating authorization probes (BOLA/BFLA/mass-assignment/privilege-escalation), password-reset flow checks, and GraphQL authorization tests; payment and business-logic probes (webhook signature/replay, coupon abuse, race conditions, refund abuse, workflow bypass); API rate-limit probing; and passive supply-chain and recon checks (SRI, Magecart script-change monitoring, OSV.dev dependency/CVE matching, technology fingerprinting, Certificate-Transparency subdomain enumeration). Findings export to PDF, JSON and SARIF 2.1.0.
+
+Every run executes in an operator-selected run mode — PASSIVE, SAFE_ACTIVE (default) or FULL — derived from the approved modules and never auto-escalated; a FULL (destructive/payment-mutating) run requires a one-time `fullModeConfirmed` + `confirmedHost` confirmation in addition to each module's own human-attestation flags and the production-safety-guard hard-floor blocks. All outbound target traffic still flows through the central SSRF-safe fetch gate; reflected-input uses only an inert element, SSRF/XXE verification uses a unique external callback and never probes private/internal addresses, live API authorization uses bounded read-only GETs with owner-provided two-tenant tokens, and PostgreSQL metadata review stays catalog-only, TLS-only and host-allowlisted. Stripe and PayHere integrations are sandbox-only.
 
 ## Deployment
 
@@ -58,8 +62,8 @@ Open **http://localhost:3000** (use `localhost`, not `127.0.0.1`: the API's CSRF
 ## Tests
 
 ```bash
-npm test -w @paymentproof/security-utils   # 41 unit tests: SSRF guard, scope, TOTP vectors, crypto, redaction
-npm test -w @paymentproof/api              # 34 integration tests against PostgreSQL (needs db:start)
+npm test -w @paymentproof/security-utils   # unit tests: SSRF guard, scope, TOTP vectors, crypto, redaction
+npm test -w @paymentproof/api              # integration + module tests against PostgreSQL (needs db:start)
 npm run typecheck                          # all workspaces
 npm run test:e2e                           # Playwright browser flow (needs API + dashboard running)
 ```

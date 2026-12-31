@@ -2,6 +2,18 @@
 
 This document describes what PaymentProof currently observes, what it can assess only with explicit owner-provided access, and what must remain in a sandbox. A discovered route or source-code pattern is an indicator, not proof of an exploitable vulnerability.
 
+## Run modes (operator-selected, never auto-escalated)
+
+Every deep-scan run executes in exactly one run mode, derived from the most intrusive approved module (`run-mode.ts`, `effectiveRunMode`). The tool never auto-detects live vs. staging and never escalates on its own.
+
+| Mode | Meaning | Example modules |
+|---|---|---|
+| **PASSIVE** | Read-only observation of material the target already serves; no crafted input, no state change | `PASSIVE_WEBSITE_SCAN`, `DATABASE_METADATA`, `SRI_CHECK_SAFE`, `SCRIPT_CHANGE_MONITOR_SAFE`, `DEPENDENCY_CVE_CHECK_SAFE`, `TECH_FINGERPRINT_SAFE`, `SUBDOMAIN_ENUM_SAFE`, `API_SECURITY`, `PAYMENT_PRICE_INTEGRITY`, `TOKEN_API_CAPABILITY` |
+| **SAFE_ACTIVE** (default) | Bounded, inert, non-destructive active probing | `SQL_INJECTION_SAFE`, `XSS_REFLECTION_SAFE`, `SSRF_CALLBACK_SAFE`, `DOM_XSS_BROWSER`, `CSRF_ACTIVE_SAFE`, `OPEN_REDIRECT_ACTIVE_SAFE`, `INJECTION_PROBES_SAFE`, `XXE_PROBE_SAFE`, `FILE_UPLOAD_PROBE_SAFE`, `PASSWORD_RESET_CHECKS_SAFE`, `API_GRAPHQL_AUTHZ_TESTS` (query), `API_RATE_LIMIT_PROBE_SAFE`, `STORED_XSS_SAFE`, `CLICKJACKING_ACTIVE_SAFE` |
+| **FULL** | Destructive / payment-mutating, state-changing probes | `PAYMENT_ACTIVE_TAMPERING`, `MUTATING_AUTHZ_TESTS`, `PAYMENT_WEBHOOK_SECURITY_TESTS`, `PAYMENT_COUPON_ABUSE_TEST`, `PAYMENT_RACE_CONDITION_TEST`, `PAYMENT_REFUND_ABUSE_TEST`, `WORKFLOW_BYPASS_TEST` |
+
+A FULL-tier run is refused at `start-orchestration` with `FULL_MODE_CONFIRMATION_REQUIRED` unless the operator passes `fullModeConfirmed: true` with a matching `confirmedHost` — a one-time confirmation that active destructive/payment testing is enabled for that host and owner-approved. FULL-tier modules additionally remain behind their own second human-attestation flags (`activeTamperingAuthorized` / `mutatingAuthzTestsAuthorized`) and the `production-safety-guard` hard-floor blocks; the run-mode layer adds a gate, it does not relax any existing one.
+
 ## Available in the current public website scan
 
 The public scanner is read-only. It makes normal HTTP(S) reads only to a website URL stored in an active administrator-approved request, follows the existing bounded crawl policy, and inspects browser-delivered material. It does not accept an arbitrary URL from the client scanner form, authenticate to the target, submit forms, execute JavaScript, mutate records, or call discovered API routes with attack payloads.
@@ -90,6 +102,30 @@ Deep-scan runs now support stored PDF snapshots with SHA-256 integrity hashes an
 | Browser print-to-PDF | Implemented |
 | Managed PDF generation and immutable snapshots | Implemented for deep-scan runs; PDF bytes and snapshot stored in PostgreSQL with SHA-256 integrity hash; no public-key digital signature |
 | Deep-scan retest lineage | Parent-run linkage and finding-code delta (new/persistent/resolved) implemented; detailed evidence diff remains outstanding |
+| Active CSRF token-binding (`CSRF_ACTIVE_SAFE`) | Implemented; compares the anti-CSRF token across two unauthenticated page loads; never submits a form |
+| Active open-redirect (`OPEN_REDIRECT_ACTIVE_SAFE`) | Implemented; sends a non-resolvable `.invalid` canary and reads the returned `Location`; never follows the redirect |
+| Injection probes (`INJECTION_PROBES_SAFE`) | Implemented; bounded arithmetic-only template-injection and echo-marker / 2s-sleep OS command-injection probes on discovered GET params |
+| Out-of-band XXE (`XXE_PROBE_SAFE`) | Implemented; verified via the operator-controlled callback receiver; never targets a local file or internal address |
+| Insecure file upload (`FILE_UPLOAD_PROBE_SAFE`) | Implemented; uploaded content is always inert plain text regardless of filename/MIME |
+| Active clickjacking (`CLICKJACKING_ACTIVE_SAFE`) | Implemented; loads the homepage in a cross-origin iframe in a headless browser and observes whether framing is blocked by XFO/CSP |
+| Stored XSS (`STORED_XSS_SAFE`) | Implemented; submits one inert canary to an admin-configured write surface and re-checks a separate view surface; `NOT_TESTED` unless surfaces configured |
+| Mutating authorization probes (`MUTATING_AUTHZ_TESTS`) | Implemented behind FULL mode + `mutatingAuthzTestsAuthorized`; cross-tenant BOLA write, mass assignment, privilege escalation, BFLA against synthetic Account A/B |
+| Password-reset flow checks (`PASSWORD_RESET_CHECKS_SAFE`) | Implemented; user-enumeration, host-header injection and token-shape checks against the synthetic account / a nonexistent address; never completes a reset |
+| GraphQL authorization tests (`API_GRAPHQL_AUTHZ_TESTS`) | Implemented; cross-tenant BOLA/BFLA using admin-supplied operation bodies; query = SAFE_ACTIVE, mutation requires `mutatingAuthzTestsAuthorized` |
+| API rate-limit probe (`API_RATE_LIMIT_PROBE_SAFE`) | Implemented; fixed 12-request GET burst against ≤2 endpoints with backoff, observes 429/Retry-After; not a load test |
+| Webhook signature/replay probe (`PAYMENT_WEBHOOK_SECURITY_TESTS`) | Implemented behind FULL mode; sends synthetic crafted events only, judged by HTTP acceptance; hard-blocks all other payment paths |
+| Coupon-abuse probe (`PAYMENT_COUPON_ABUSE_TEST`) | Implemented behind FULL mode; bounded double-redemption of one admin-supplied code; never reaches checkout |
+| Race-condition probe (`PAYMENT_RACE_CONDITION_TEST`) | Implemented behind FULL mode; fixed small concurrent-request TOCTOU probe; not a load test |
+| Refund-abuse probe (`PAYMENT_REFUND_ABUSE_TEST`) | Implemented behind FULL mode; over-amount and double-refund acceptance against an admin-configured refund-request endpoint; refund path only |
+| Workflow-bypass probe (`WORKFLOW_BYPASS_TEST`) | Implemented behind FULL mode; one request to a later workflow step without prerequisites; hard-blocks pay/charge/capture/refund paths |
+| SRI check (`SRI_CHECK_SAFE`) | Implemented; flags cross-origin scripts/styles with no `integrity` attribute |
+| Magecart script-change monitor (`SCRIPT_CHANGE_MONITOR_SAFE`) | Implemented; diffs the script inventory against the previous run's stored baseline; never fetches third-party script content |
+| Dependency/CVE matching (`DEPENDENCY_CVE_CHECK_SAFE`) | Implemented; OSV.dev lookups for identifiable client-side libraries, capped at 20 per scan |
+| Technology fingerprinting (`TECH_FINGERPRINT_SAFE`) | Implemented; single-fetch stack identification from headers/cookies/meta/body; flags disclosed version banners |
+| Subdomain enumeration (`SUBDOMAIN_ENUM_SAFE`) | Implemented; Certificate Transparency (crt.sh) up to 100 names with bounded DNS confirmation; never HTTP-probes a discovered subdomain |
+| DKIM selector probe | Implemented as part of the DNS module; bounded common-selector lookup at `<selector>._domainkey.<host>` |
+| JSON + SARIF 2.1.0 export | Implemented; deep-scan runs export machine-readable findings (`report.json`, `report.sarif`) alongside the PDF |
+| Run-mode layer + FULL confirmation | Implemented; PASSIVE/SAFE_ACTIVE/FULL derived from approved modules; FULL runs require one-time `fullModeConfirmed` + `confirmedHost`; never auto-escalates |
 
 Never report an unimplemented module as passed. Reports must distinguish **observed**, **suspected**, **not tested**, and **not applicable**.
 
