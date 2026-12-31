@@ -38,6 +38,8 @@ type MaskedConfig = {
   sriCheckEnabled?: boolean;
   scriptChangeMonitorEnabled?: boolean;
   dependencyCveCheckEnabled?: boolean;
+  techFingerprintEnabled?: boolean;
+  subdomainEnumEnabled?: boolean;
   approvedScope: string[];
   dbConnectionTimeoutMs: number;
   ssrfCallbackServiceConfigured: boolean;
@@ -263,6 +265,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [sriCheckEnabled, setSriCheckEnabled] = React.useState(cfg?.sriCheckEnabled ?? false);
   const [scriptChangeMonitorEnabled, setScriptChangeMonitorEnabled] = React.useState(cfg?.scriptChangeMonitorEnabled ?? false);
   const [dependencyCveCheckEnabled, setDependencyCveCheckEnabled] = React.useState(cfg?.dependencyCveCheckEnabled ?? false);
+  const [techFingerprintEnabled, setTechFingerprintEnabled] = React.useState(cfg?.techFingerprintEnabled ?? false);
+  const [subdomainEnumEnabled, setSubdomainEnumEnabled] = React.useState(cfg?.subdomainEnumEnabled ?? false);
   const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
   const [dbTimeoutMs, setDbTimeoutMs] = React.useState(cfg?.dbConnectionTimeoutMs ?? 5000);
   const [editCompanyName, setEditCompanyName] = React.useState(item.companyName);
@@ -342,6 +346,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     setSriCheckEnabled(cfg.sriCheckEnabled ?? false);
     setScriptChangeMonitorEnabled(cfg.scriptChangeMonitorEnabled ?? false);
     setDependencyCveCheckEnabled(cfg.dependencyCveCheckEnabled ?? false);
+    setTechFingerprintEnabled(cfg.techFingerprintEnabled ?? false);
+    setSubdomainEnumEnabled(cfg.subdomainEnumEnabled ?? false);
     setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
     setDbTimeoutMs(cfg.dbConnectionTimeoutMs ?? 5000);
     if (cfg.apiAuthz.configured) {
@@ -428,6 +434,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           sriCheckEnabled,
           scriptChangeMonitorEnabled,
           dependencyCveCheckEnabled,
+          techFingerprintEnabled,
+          subdomainEnumEnabled,
           approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
           dbConnectionTimeoutMs: dbTimeoutMs,
           companyName: editCompanyName.trim() || undefined,
@@ -648,6 +656,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={sriCheckEnabled} onChange={(e) => setSriCheckEnabled(e.target.checked)} /> Subresource Integrity (SRI) Check</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={scriptChangeMonitorEnabled} onChange={(e) => setScriptChangeMonitorEnabled(e.target.checked)} /> Script-Change Monitoring (Magecart-style)</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={dependencyCveCheckEnabled} onChange={(e) => setDependencyCveCheckEnabled(e.target.checked)} /> Dependency / Known-CVE Matching (OSV.dev)</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={techFingerprintEnabled} onChange={(e) => setTechFingerprintEnabled(e.target.checked)} /> Technology Fingerprinting (passive)</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={subdomainEnumEnabled} onChange={(e) => setSubdomainEnumEnabled(e.target.checked)} /> Subdomain Enumeration (passive, CT logs)</label>
           </div>
           <div className="space-y-1 rounded-md border border-amber-600/40 bg-amber-950/20 p-2">
             <label className="flex items-center gap-2 text-xs font-medium text-amber-200">

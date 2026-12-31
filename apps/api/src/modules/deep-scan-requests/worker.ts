@@ -34,6 +34,8 @@ import { runApiRateLimitProbe } from './api-rate-limit-probe';
 import { runSriCheck } from './sri-check';
 import { runScriptChangeMonitor, type ScriptBaselineEntry } from './script-change-monitor';
 import { runDependencyCveCheck } from './dependency-cve-check';
+import { runTechFingerprint } from './tech-fingerprint';
+import { runSubdomainEnum } from './subdomain-enum';
 import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
@@ -798,6 +800,44 @@ export function startDeepScanWorker(): () => Promise<void> {
           }
         } else {
           moduleStatuses.push({ module: 'DEPENDENCY_CVE_CHECK_SAFE', label: 'Dependency / Known-CVE Matching', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4j. Passive Technology Fingerprinting
+        if (approvedModules.has('TECH_FINGERPRINT_SAFE')) {
+          try {
+            const techRes = await runTechFingerprint(request.websiteUrl, approvedScope);
+            rawFindings.push(...techRes.findings);
+            summaries.push(techRes.summary);
+            scopeNotes.push(techRes.scopeNote);
+            testedParameters += techRes.testedParameters;
+            requestsSent += techRes.requestsSent;
+            tested.push(...techRes.tested);
+            moduleStatuses.push({ module: 'TECH_FINGERPRINT_SAFE', label: 'Technology Fingerprinting', status: 'COMPLETED', summary: techRes.summary, findingCount: techRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Technology fingerprinting failed';
+            moduleStatuses.push({ module: 'TECH_FINGERPRINT_SAFE', label: 'Technology Fingerprinting', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'TECH_FINGERPRINT_SAFE', label: 'Technology Fingerprinting', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4k. Passive Subdomain Enumeration (Certificate Transparency logs)
+        if (approvedModules.has('SUBDOMAIN_ENUM_SAFE')) {
+          try {
+            const subRes = await runSubdomainEnum(request.websiteHost);
+            rawFindings.push(...subRes.findings);
+            summaries.push(subRes.summary);
+            scopeNotes.push(subRes.scopeNote);
+            testedParameters += subRes.testedParameters;
+            requestsSent += subRes.requestsSent;
+            tested.push(...subRes.tested);
+            moduleStatuses.push({ module: 'SUBDOMAIN_ENUM_SAFE', label: 'Passive Subdomain Enumeration', status: 'COMPLETED', summary: subRes.summary, findingCount: subRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Subdomain enumeration failed';
+            moduleStatuses.push({ module: 'SUBDOMAIN_ENUM_SAFE', label: 'Passive Subdomain Enumeration', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'SUBDOMAIN_ENUM_SAFE', label: 'Passive Subdomain Enumeration', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
 
         // 5. API Authentication / IDOR Review
