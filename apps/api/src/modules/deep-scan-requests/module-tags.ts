@@ -121,4 +121,40 @@ export const IMPLEMENTED_DEEP_SCAN_MODULES: readonly string[] = [
   // HTTP-probes a discovered subdomain; the crt.sh lookup is the tool's own
   // research request, not a request to the target. See subdomain-enum.ts.
   'SUBDOMAIN_ENUM_SAFE',
+  // Stored (persistent) XSS verification: submits ONE inert, non-executing
+  // canary to an admin-configured write surface (profile/comment/search) and,
+  // on a separate later GET to the configured view surface, checks whether the
+  // canary's raw HTML delimiters survived unescaped. SAFE_ACTIVE: like
+  // FILE_UPLOAD_PROBE_SAFE it writes a benign value under a plain tag (no
+  // activeTamperingAuthorized), but every write goes through
+  // production-safety-guard's 'stored_xss_probe' purpose, which hard-blocks
+  // checkout/payment/order/account-deletion paths. Never guesses a surface —
+  // NOT_TESTED unless the submit/view paths and field name are configured.
+  // See stored-xss.ts.
+  'STORED_XSS_SAFE',
+  // Active clickjacking confirmation: loads the target homepage inside a
+  // cross-origin iframe in a real headless browser and observes whether the
+  // frame actually renders (framing allowed) or is blocked by
+  // X-Frame-Options / CSP frame-ancestors. SAFE_ACTIVE, read-only: a single
+  // GET-equivalent navigation, no interaction, no form submission. See
+  // clickjacking-active.ts.
+  'CLICKJACKING_ACTIVE_SAFE',
+  // Refund-logic abuse probe: against an admin-configured refund-REQUEST
+  // endpoint and test order reference, checks over-amount acceptance and
+  // non-idempotent double-refund acceptance. State-changing in principle, so
+  // gated the same way as PAYMENT_ACTIVE_TAMPERING (shared
+  // activeTamperingAuthorized confirmation). production-safety-guard's
+  // 'authorized_refund_abuse_test' purpose permits ONLY a refund/return/rma
+  // request path and hard-blocks every checkout/charge/capture/payment path.
+  // See refund-abuse-test.ts.
+  'PAYMENT_REFUND_ABUSE_TEST',
+  // Workflow / step-order bypass probe: sends ONE request to an admin-
+  // configured later-stage workflow step without its prerequisites and checks
+  // whether the server accepts it (missing server-side state enforcement).
+  // State-changing in principle, so gated the same way as
+  // PAYMENT_ACTIVE_TAMPERING (shared activeTamperingAuthorized confirmation).
+  // production-safety-guard's 'authorized_workflow_bypass_test' purpose
+  // hard-blocks pay/charge/capture/refund/void/settle paths no matter what.
+  // See workflow-bypass-test.ts.
+  'WORKFLOW_BYPASS_TEST',
 ];

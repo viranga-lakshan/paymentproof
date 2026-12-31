@@ -40,6 +40,10 @@ type MaskedConfig = {
   dependencyCveCheckEnabled?: boolean;
   techFingerprintEnabled?: boolean;
   subdomainEnumEnabled?: boolean;
+  storedXssEnabled?: boolean;
+  clickjackingActiveEnabled?: boolean;
+  refundAbuseTestEnabled?: boolean;
+  workflowBypassTestEnabled?: boolean;
   approvedScope: string[];
   dbConnectionTimeoutMs: number;
   ssrfCallbackServiceConfigured: boolean;
@@ -78,6 +82,18 @@ type MaskedConfig = {
     graphqlCrossTenantOperationIsMutation?: boolean;
     graphqlAdminOperation?: string | null;
     graphqlAdminOperationIsMutation?: boolean;
+    storedXssSubmitPath?: string | null;
+    storedXssViewPath?: string | null;
+    storedXssFieldName?: string | null;
+    sqlInjectionPostPath?: string | null;
+    sqlInjectionPostField?: string | null;
+    refundRequestPath?: string | null;
+    refundTestOrderReference?: string | null;
+    refundOrderFieldName?: string | null;
+    refundAmountFieldName?: string | null;
+    refundOrderTotal?: number | null;
+    workflowLaterStepPath?: string | null;
+    workflowLaterStepMethod?: 'POST' | 'PUT' | 'PATCH' | null;
   };
   dbMetadata: {
     configured: boolean;
@@ -267,6 +283,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [dependencyCveCheckEnabled, setDependencyCveCheckEnabled] = React.useState(cfg?.dependencyCveCheckEnabled ?? false);
   const [techFingerprintEnabled, setTechFingerprintEnabled] = React.useState(cfg?.techFingerprintEnabled ?? false);
   const [subdomainEnumEnabled, setSubdomainEnumEnabled] = React.useState(cfg?.subdomainEnumEnabled ?? false);
+  const [storedXssEnabled, setStoredXssEnabled] = React.useState(cfg?.storedXssEnabled ?? false);
+  const [clickjackingActiveEnabled, setClickjackingActiveEnabled] = React.useState(cfg?.clickjackingActiveEnabled ?? false);
+  const [refundAbuseTestEnabled, setRefundAbuseTestEnabled] = React.useState(cfg?.refundAbuseTestEnabled ?? false);
+  const [workflowBypassTestEnabled, setWorkflowBypassTestEnabled] = React.useState(cfg?.workflowBypassTestEnabled ?? false);
   const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
   const [dbTimeoutMs, setDbTimeoutMs] = React.useState(cfg?.dbConnectionTimeoutMs ?? 5000);
   const [editCompanyName, setEditCompanyName] = React.useState(item.companyName);
@@ -313,6 +333,18 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [graphqlCrossTenantOperationIsMutation, setGraphqlCrossTenantOperationIsMutation] = React.useState(cfg?.apiAuthz.graphqlCrossTenantOperationIsMutation ?? false);
   const [graphqlAdminOperation, setGraphqlAdminOperation] = React.useState(cfg?.apiAuthz.graphqlAdminOperation ?? '');
   const [graphqlAdminOperationIsMutation, setGraphqlAdminOperationIsMutation] = React.useState(cfg?.apiAuthz.graphqlAdminOperationIsMutation ?? false);
+  const [storedXssSubmitPath, setStoredXssSubmitPath] = React.useState(cfg?.apiAuthz.storedXssSubmitPath ?? '');
+  const [storedXssViewPath, setStoredXssViewPath] = React.useState(cfg?.apiAuthz.storedXssViewPath ?? '');
+  const [storedXssFieldName, setStoredXssFieldName] = React.useState(cfg?.apiAuthz.storedXssFieldName ?? '');
+  const [sqlInjectionPostPath, setSqlInjectionPostPath] = React.useState(cfg?.apiAuthz.sqlInjectionPostPath ?? '');
+  const [sqlInjectionPostField, setSqlInjectionPostField] = React.useState(cfg?.apiAuthz.sqlInjectionPostField ?? '');
+  const [refundRequestPath, setRefundRequestPath] = React.useState(cfg?.apiAuthz.refundRequestPath ?? '');
+  const [refundTestOrderReference, setRefundTestOrderReference] = React.useState(cfg?.apiAuthz.refundTestOrderReference ?? '');
+  const [refundOrderFieldName, setRefundOrderFieldName] = React.useState(cfg?.apiAuthz.refundOrderFieldName ?? '');
+  const [refundAmountFieldName, setRefundAmountFieldName] = React.useState(cfg?.apiAuthz.refundAmountFieldName ?? '');
+  const [refundOrderTotal, setRefundOrderTotal] = React.useState(cfg?.apiAuthz.refundOrderTotal != null ? String(cfg.apiAuthz.refundOrderTotal) : '');
+  const [workflowLaterStepPath, setWorkflowLaterStepPath] = React.useState(cfg?.apiAuthz.workflowLaterStepPath ?? '');
+  const [workflowLaterStepMethod, setWorkflowLaterStepMethod] = React.useState<'POST' | 'PUT' | 'PATCH'>(cfg?.apiAuthz.workflowLaterStepMethod ?? 'POST');
 
   const [dbConnectionString, setDbConnectionString] = React.useState('');
   const [showSecrets, setShowSecrets] = React.useState(true);
@@ -348,6 +380,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     setDependencyCveCheckEnabled(cfg.dependencyCveCheckEnabled ?? false);
     setTechFingerprintEnabled(cfg.techFingerprintEnabled ?? false);
     setSubdomainEnumEnabled(cfg.subdomainEnumEnabled ?? false);
+    setStoredXssEnabled(cfg.storedXssEnabled ?? false);
+    setClickjackingActiveEnabled(cfg.clickjackingActiveEnabled ?? false);
+    setRefundAbuseTestEnabled(cfg.refundAbuseTestEnabled ?? false);
+    setWorkflowBypassTestEnabled(cfg.workflowBypassTestEnabled ?? false);
     setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
     setDbTimeoutMs(cfg.dbConnectionTimeoutMs ?? 5000);
     if (cfg.apiAuthz.configured) {
@@ -386,6 +422,18 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
       setGraphqlCrossTenantOperationIsMutation(cfg.apiAuthz.graphqlCrossTenantOperationIsMutation ?? false);
       setGraphqlAdminOperation(cfg.apiAuthz.graphqlAdminOperation ?? '');
       setGraphqlAdminOperationIsMutation(cfg.apiAuthz.graphqlAdminOperationIsMutation ?? false);
+      setStoredXssSubmitPath(cfg.apiAuthz.storedXssSubmitPath ?? '');
+      setStoredXssViewPath(cfg.apiAuthz.storedXssViewPath ?? '');
+      setStoredXssFieldName(cfg.apiAuthz.storedXssFieldName ?? '');
+      setSqlInjectionPostPath(cfg.apiAuthz.sqlInjectionPostPath ?? '');
+      setSqlInjectionPostField(cfg.apiAuthz.sqlInjectionPostField ?? '');
+      setRefundRequestPath(cfg.apiAuthz.refundRequestPath ?? '');
+      setRefundTestOrderReference(cfg.apiAuthz.refundTestOrderReference ?? '');
+      setRefundOrderFieldName(cfg.apiAuthz.refundOrderFieldName ?? '');
+      setRefundAmountFieldName(cfg.apiAuthz.refundAmountFieldName ?? '');
+      setRefundOrderTotal(cfg.apiAuthz.refundOrderTotal != null ? String(cfg.apiAuthz.refundOrderTotal) : '');
+      setWorkflowLaterStepPath(cfg.apiAuthz.workflowLaterStepPath ?? '');
+      setWorkflowLaterStepMethod(cfg.apiAuthz.workflowLaterStepMethod ?? 'POST');
     }
   }, [cfg, item.websiteHost]);
 
@@ -436,6 +484,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           dependencyCveCheckEnabled,
           techFingerprintEnabled,
           subdomainEnumEnabled,
+          storedXssEnabled,
+          clickjackingActiveEnabled,
+          refundAbuseTestEnabled,
+          workflowBypassTestEnabled,
           approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
           dbConnectionTimeoutMs: dbTimeoutMs,
           companyName: editCompanyName.trim() || undefined,
@@ -501,6 +553,18 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           graphqlCrossTenantOperationIsMutation,
           graphqlAdminOperation: graphqlAdminOperation.trim() || undefined,
           graphqlAdminOperationIsMutation,
+          storedXssSubmitPath: storedXssSubmitPath.trim() || undefined,
+          storedXssViewPath: storedXssViewPath.trim() || undefined,
+          storedXssFieldName: storedXssFieldName.trim() || undefined,
+          sqlInjectionPostPath: sqlInjectionPostPath.trim() || undefined,
+          sqlInjectionPostField: sqlInjectionPostField.trim() || undefined,
+          refundRequestPath: refundRequestPath.trim() || undefined,
+          refundTestOrderReference: refundTestOrderReference.trim() || undefined,
+          refundOrderFieldName: refundOrderFieldName.trim() || undefined,
+          refundAmountFieldName: refundAmountFieldName.trim() || undefined,
+          refundOrderTotal: refundOrderTotal.trim() ? Number(refundOrderTotal) : undefined,
+          workflowLaterStepPath: workflowLaterStepPath.trim() || undefined,
+          workflowLaterStepMethod,
           ...(authType === 'SESSION_LOGIN'
             ? {
                 loginPath: loginPath.trim() || undefined,
@@ -658,6 +722,10 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={dependencyCveCheckEnabled} onChange={(e) => setDependencyCveCheckEnabled(e.target.checked)} /> Dependency / Known-CVE Matching (OSV.dev)</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={techFingerprintEnabled} onChange={(e) => setTechFingerprintEnabled(e.target.checked)} /> Technology Fingerprinting (passive)</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={subdomainEnumEnabled} onChange={(e) => setSubdomainEnumEnabled(e.target.checked)} /> Subdomain Enumeration (passive, CT logs)</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={storedXssEnabled} onChange={(e) => setStoredXssEnabled(e.target.checked)} /> Stored XSS Verification (SAFE_ACTIVE; needs submit/view paths + field)</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={clickjackingActiveEnabled} onChange={(e) => setClickjackingActiveEnabled(e.target.checked)} /> Active Clickjacking Confirmation (SAFE_ACTIVE, browser)</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={refundAbuseTestEnabled} onChange={(e) => setRefundAbuseTestEnabled(e.target.checked)} /> Refund-Logic Abuse Test (FULL; requires Active Tampering Authorized + refund config)</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={workflowBypassTestEnabled} onChange={(e) => setWorkflowBypassTestEnabled(e.target.checked)} /> Workflow Step-Order Bypass Test (FULL; requires Active Tampering Authorized + step config)</label>
           </div>
           <div className="space-y-1 rounded-md border border-amber-600/40 bg-amber-950/20 p-2">
             <label className="flex items-center gap-2 text-xs font-medium text-amber-200">
@@ -884,6 +952,24 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <Field id={`${item.id}-coupon-path`} label="Coupon/cart-apply endpoint (required for Coupon tests)"><Input placeholder="e.g. /cart/apply-coupon" value={couponApplyPath} onChange={(e) => setCouponApplyPath(e.target.value)} /></Field>
             <Field id={`${item.id}-coupon-code`} label="Admin-confirmed valid test coupon code"><Input placeholder="A code you confirmed is redeemable on the test cart" value={couponTestCode} onChange={(e) => setCouponTestCode(e.target.value)} /></Field>
             <Field id={`${item.id}-coupon-field`} label="Coupon code JSON field name"><Input placeholder="Defaults to couponCode" value={couponCodeFieldName} onChange={(e) => setCouponCodeFieldName(e.target.value)} /></Field>
+            <Field id={`${item.id}-stored-xss-submit`} label="Stored XSS: content-write path (required for Stored XSS)"><Input placeholder="e.g. /profile/update or /reviews" value={storedXssSubmitPath} onChange={(e) => setStoredXssSubmitPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-stored-xss-view`} label="Stored XSS: view path that renders it"><Input placeholder="e.g. /profile or /reviews" value={storedXssViewPath} onChange={(e) => setStoredXssViewPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-stored-xss-field`} label="Stored XSS: submit field name"><Input placeholder="e.g. bio, comment" value={storedXssFieldName} onChange={(e) => setStoredXssFieldName(e.target.value)} /></Field>
+            <Field id={`${item.id}-sqli-post-path`} label="SQLi POST: safe query/search endpoint (optional)"><Input placeholder="e.g. /api/search" value={sqlInjectionPostPath} onChange={(e) => setSqlInjectionPostPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-sqli-post-field`} label="SQLi POST: JSON field name"><Input placeholder="Defaults to q" value={sqlInjectionPostField} onChange={(e) => setSqlInjectionPostField(e.target.value)} /></Field>
+            <Field id={`${item.id}-refund-path`} label="Refund/return/RMA request endpoint (required for Refund Abuse)"><Input placeholder="e.g. /account/orders/refund" value={refundRequestPath} onChange={(e) => setRefundRequestPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-refund-order`} label="Synthetic test order reference"><Input placeholder="A staging order safe to refund-test" value={refundTestOrderReference} onChange={(e) => setRefundTestOrderReference(e.target.value)} /></Field>
+            <Field id={`${item.id}-refund-order-field`} label="Refund: order-reference JSON field"><Input placeholder="Defaults to orderId" value={refundOrderFieldName} onChange={(e) => setRefundOrderFieldName(e.target.value)} /></Field>
+            <Field id={`${item.id}-refund-amount-field`} label="Refund: amount JSON field"><Input placeholder="Defaults to amount" value={refundAmountFieldName} onChange={(e) => setRefundAmountFieldName(e.target.value)} /></Field>
+            <Field id={`${item.id}-refund-total`} label="Refund: authoritative order total (for over-amount check)"><Input type="number" placeholder="e.g. 100" value={refundOrderTotal} onChange={(e) => setRefundOrderTotal(e.target.value)} /></Field>
+            <Field id={`${item.id}-workflow-path`} label="Workflow: later-stage step endpoint (required for Workflow Bypass)"><Input placeholder="e.g. /checkout/review (no pay/charge)" value={workflowLaterStepPath} onChange={(e) => setWorkflowLaterStepPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-workflow-method`} label="Workflow: step HTTP method">
+              <select className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs" value={workflowLaterStepMethod} onChange={(e) => setWorkflowLaterStepMethod(e.target.value as 'POST' | 'PUT' | 'PATCH')}>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option>
+              </select>
+            </Field>
             <Field id={`${item.id}-acc-a-email`} label="Test account A email"><Input value={accountAEmail} onChange={(e) => setAccountAEmail(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-a-pass`} label="Test account A password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountAPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountAPassword} onChange={(e) => setAccountAPassword(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-b-email`} label="Test account B email"><Input value={accountBEmail} onChange={(e) => setAccountBEmail(e.target.value)} /></Field>

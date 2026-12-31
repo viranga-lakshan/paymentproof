@@ -1,5 +1,8 @@
 import { safeFetch, type NetworkPolicy } from '@paymentproof/security-utils';
 import { isLabHostAllowed } from '../../lib/network';
+import { assertSafeProductionRequest, buildAuthHeadersForIdentity } from './production-safety-guard';
+import { resolveApprovedApiUrl, redactedPath } from './api-authz-live';
+import type { ApiAuthzStoredConfig } from './website-config';
 
 type SqlFinding = {
   code: string;
@@ -35,13 +38,109 @@ async function observe(url: URL, policy: NetworkPolicy): Promise<ProbeObservatio
   return { status: response.status, bytes: response.body.length, durationMs: response.durationMs, sqlError: SQL_ERROR.test(body) };
 }
 
+async function observePostJson(
+  url: URL,
+  policy: NetworkPolicy,
+  field: string,
+  value: string,
+  authHeaders: Record<string, string>,
+): Promise<ProbeObservation> {
+  assertSafeProductionRequest(url.pathname + url.search, 'POST', { purpose: 'sqli_post_probe' });
+  const response = await safeFetch(url.toString(), policy, {
+    method: 'POST',
+    timeoutMs: 5_000,
+    maxBytes: MAX_BODY_BYTES,
+    maxRedirects: 0,
+    followRedirects: false,
+    headers: { 'content-type': 'application/json', accept: 'application/json,text/html;q=0.9,*/*;q=0.5', ...authHeaders },
+    body: JSON.stringify({ [field]: value }),
+  });
+  const body = response.body.toString('utf8');
+  return { status: response.status, bytes: response.body.length, durationMs: response.durationMs, sqlError: SQL_ERROR.test(body) };
+}
+
+/**
+ * Bounded POST-body SQL injection coverage. Unlike the GET path, this never
+ * auto-submits discovered forms (that risks real side effects); it only ever
+ * targets an admin-confirmed safe query/search endpoint (sqlInjectionPostPath)
+ * routed through ProductionSafetyGuard's 'sqli_post_probe' purpose, which
+ * hard-blocks payment/order/account-destroying paths. Same error/boolean/time
+ * techniques as the GET path, bounded to one field.
+ */
+async function runPostBodySqlInjection(
+  base: URL,
+  policy: NetworkPolicy,
+  approvedScope: string[],
+  postPath: string,
+  field: string,
+  authConfig: ApiAuthzStoredConfig | null | undefined,
+): Promise<{ findings: SqlFinding[]; tested: Array<Record<string, string | number>>; requestsSent: number; parametersTested: number }> {
+  const findings: SqlFinding[] = [];
+  const tested: Array<Record<string, string | number>> = [];
+  let requestsSent = 0;
+  const target = resolveApprovedApiUrl(base, postPath, approvedScope);
+  const authHeaders = authConfig ? buildAuthHeadersForIdentity(authConfig, 'A') : {};
+  const redacted = redactedPath(postPath);
+  const seedValue = 'ppsqlprobe';
+  try {
+    const baseline = await observePostJson(target, policy, field, seedValue, authHeaders); requestsSent += 1;
+    const errorProbe = await observePostJson(target, policy, field, seedValue + "'", authHeaders); requestsSent += 1;
+    if (errorProbe.sqlError) {
+      findings.push({
+        code: 'SQLI_POST_ERROR_DISCLOSURE', title: 'SQL error details exposed by a POST body parameter',
+        severity: 'HIGH', confidence: 'HIGH',
+        description: 'A bounded quote probe in a POST JSON body caused a database-specific error signature to appear in the response. Strong evidence the field reaches a SQL query without safe parameterization.',
+        recommendation: 'Use parameterized queries/prepared statements for this input, validate expected data types, and return generic error responses.',
+        evidence: { path: redacted, field, baselineStatus: baseline.status, probeStatus: errorProbe.status, responseBytes: errorProbe.bytes },
+      });
+    }
+    const trueProbe = await observePostJson(target, policy, field, seedValue + "' AND '1'='1'-- ", authHeaders); requestsSent += 1;
+    const falseProbe = await observePostJson(target, policy, field, seedValue + "' AND '1'='2'-- ", authHeaders); requestsSent += 1;
+    const lengthDelta = Math.abs(trueProbe.bytes - falseProbe.bytes);
+    if (!errorProbe.sqlError && (trueProbe.status !== falseProbe.status || lengthDelta >= Math.max(120, Math.round(Math.max(trueProbe.bytes, falseProbe.bytes) * 0.2)))) {
+      findings.push({
+        code: 'SQLI_POST_BOOLEAN_DIFFERENTIAL', title: 'POST body parameter produced a boolean-response differential',
+        severity: 'HIGH', confidence: 'MEDIUM',
+        description: 'True/false SQL-style conditions in a POST JSON body produced materially different response metadata. An indicator requiring manual confirmation.',
+        recommendation: 'Trace this field to its database query and use parameterized statements. Confirm with a code review or dedicated staging test.',
+        evidence: { path: redacted, field, trueStatus: trueProbe.status, falseStatus: falseProbe.status, trueBytes: trueProbe.bytes, falseBytes: falseProbe.bytes },
+      });
+    }
+    for (const [dialect, payload] of [
+      ['mysql', seedValue + "' AND SLEEP(2)-- "],
+      ['postgresql', seedValue + "' AND (SELECT pg_sleep(2)) IS NULL-- "],
+    ] as const) {
+      const timed = await observePostJson(target, policy, field, payload, authHeaders); requestsSent += 1;
+      if (timed.durationMs >= baseline.durationMs + 1_700) {
+        findings.push({
+          code: 'SQLI_POST_TIME_DIFFERENTIAL', title: 'POST body parameter produced a database-delay response',
+          severity: 'HIGH', confidence: 'MEDIUM',
+          description: 'A bounded two-second database-delay probe in a POST JSON body was materially slower than the baseline. Requires manual confirmation (network/application variance can cause false positives).',
+          recommendation: 'Use parameterized queries and verify the suspected code path in staging; review query execution and database logs.',
+          evidence: { path: redacted, field, dialect, baselineMs: baseline.durationMs, probeMs: timed.durationMs },
+        });
+      }
+    }
+    tested.push({ path: redacted, field, baselineStatus: baseline.status, baselineMs: baseline.durationMs });
+  } catch (err) {
+    tested.push({ path: redacted, field, error: err instanceof Error ? err.message.slice(0, 200) : 'POST probe blocked, timed out, or endpoint unavailable' });
+  }
+  return { findings, tested, requestsSent, parametersTested: 1 };
+}
+
 /**
  * Bounded, non-destructive SQL injection verification for a manually approved
- * host scope. It only sends GET requests to already-discovered query parameters,
+ * host scope. It sends GET requests to already-discovered query parameters,
  * skips credential-like parameters, caps candidates and response sizes, and
- * records metadata only (never response bodies or returned database rows).
+ * records metadata only (never response bodies or returned database rows). When
+ * an admin-confirmed safe query/search POST endpoint is configured, it also runs
+ * the same error/boolean/time techniques against one POST body field (guard-gated).
  */
-export async function runSafeSqlInjectionAssessment(targetUrl: string, approvedScope: string[]) {
+export async function runSafeSqlInjectionAssessment(
+  targetUrl: string,
+  approvedScope: string[],
+  options: { postPath?: string; postField?: string; authConfig?: ApiAuthzStoredConfig | null } = {},
+) {
   const policy: NetworkPolicy = { allowedHostPatterns: approvedScope, allowPrivateNetworks: isLabHostAllowed(new URL(targetUrl).hostname) };
   const seed = await safeFetch(targetUrl, policy, {
     method: 'GET', timeoutMs: 8_000, maxBytes: 512 * 1024, maxRedirects: 3,
@@ -119,11 +218,34 @@ export async function runSafeSqlInjectionAssessment(targetUrl: string, approvedS
     }
   }
 
+  let postTestedParameters = 0;
+  if (options.postPath && options.postField) {
+    try {
+      const post = await runPostBodySqlInjection(
+        new URL(targetUrl),
+        policy,
+        approvedScope,
+        options.postPath,
+        options.postField,
+        options.authConfig,
+      );
+      findings.push(...post.findings);
+      tested.push(...post.tested);
+      requestsSent += post.requestsSent;
+      postTestedParameters = post.parametersTested;
+    } catch (err) {
+      tested.push({ path: 'post_sqli', error: err instanceof Error ? err.message.slice(0, 160) : 'POST SQLi setup failed' });
+    }
+  }
+
+  const totalTested = parametersTested + postTestedParameters;
   return {
     module: 'sql_injection_safe',
-    summary: parametersTested ? 'Bounded SQL injection indicators checked on discovered GET parameters' : 'No eligible public GET query parameters were discovered',
-    scopeNote: 'This test does not dump data, alter records, authenticate, submit POST forms, or access private database services. It only checks public GET parameters within the manually approved host scope.',
-    testedParameters: parametersTested,
+    summary: totalTested
+      ? `Bounded SQL injection indicators checked on ${parametersTested} GET parameter(s)${postTestedParameters ? ' and 1 configured POST field' : ''} (error/boolean/time-based)`
+      : 'No eligible public GET query parameters were discovered and no POST endpoint was configured',
+    scopeNote: 'This test does not dump data, alter records, authenticate against real accounts, or access private database services. It checks public GET parameters within the approved host scope, and — only when an admin configures a safe query/search endpoint — one guard-gated POST field. It never auto-submits discovered forms.',
+    testedParameters: totalTested,
     requestsSent,
     tested,
     findings,

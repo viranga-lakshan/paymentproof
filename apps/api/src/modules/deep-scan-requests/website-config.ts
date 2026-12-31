@@ -65,6 +65,36 @@ export type ApiAuthzStoredConfig = {
   graphqlAdminOperation?: string;
   /** Set true if graphqlAdminOperation is a mutation. Requires mutatingAuthzTestsAuthorized in addition to the API_GRAPHQL_AUTHZ_TESTS tag. */
   graphqlAdminOperationIsMutation?: boolean;
+  // --- Stored (persistent) XSS (SAFE_ACTIVE tier; see STORED_XSS_SAFE) ---
+  /** The content-write endpoint an inert canary is POSTed to (e.g. "/profile/update", "/reviews"). Required to run STORED_XSS_SAFE; never guessed. Payment/order/account-destroying paths are hard-blocked. */
+  storedXssSubmitPath?: string;
+  /** The page later GET-fetched to see whether the canary is rendered unescaped (e.g. "/profile", "/reviews"). Required to run STORED_XSS_SAFE. */
+  storedXssViewPath?: string;
+  /** The form/body field name the canary is submitted in (e.g. "bio", "comment"). Required to run STORED_XSS_SAFE. */
+  storedXssFieldName?: string;
+  // --- SQL injection POST coverage (SAFE_ACTIVE tier; part of SQL_INJECTION_SAFE) ---
+  /** An admin-confirmed safe query/search POST endpoint (e.g. "/api/search") against which error/boolean/time SQLi probes are sent as a JSON body. Optional; GET SQLi always runs regardless. Payment/order/account-destroying paths are hard-blocked. */
+  sqlInjectionPostPath?: string;
+  /** The JSON body field name the POST SQLi probes vary (e.g. "q", "query"). Defaults to "q". */
+  sqlInjectionPostField?: string;
+  // --- Refund-logic abuse (FULL tier; reuse activeTamperingAuthorized, see PAYMENT_REFUND_ABUSE_TEST) ---
+  /** The refund/return/RMA REQUEST endpoint (e.g. "/account/orders/refund"). Required to run PAYMENT_REFUND_ABUSE_TEST; never guessed. checkout/charge/capture/pay paths are hard-blocked. */
+  refundRequestPath?: string;
+  /** A test order reference the admin confirms is a synthetic/staging order safe to request refunds against. Required to run PAYMENT_REFUND_ABUSE_TEST. */
+  refundTestOrderReference?: string;
+  /** JSON field name the refund endpoint expects for the order reference. Defaults to "orderId". */
+  refundOrderFieldName?: string;
+  /** JSON field name the refund endpoint expects for the refund amount. Defaults to "amount". */
+  refundAmountFieldName?: string;
+  /** The order's authoritative total (minor units or decimal) the admin supplies, so an over-amount refund probe can exceed it. Required to run the over-amount check. */
+  refundOrderTotal?: number;
+  // --- Workflow / step-order bypass (FULL tier; reuse activeTamperingAuthorized, see WORKFLOW_BYPASS_TEST) ---
+  /** A later-stage workflow step endpoint (e.g. "/checkout/review", "/order/confirm-shipping") invoked WITHOUT its prerequisites to test server-side step-order enforcement. Required to run WORKFLOW_BYPASS_TEST; never guessed. Money-movement paths (pay/charge/capture/refund/void/settle) are hard-blocked. */
+  workflowLaterStepPath?: string;
+  /** HTTP verb for the workflow-step request. Defaults to "POST". */
+  workflowLaterStepMethod?: 'POST' | 'PUT' | 'PATCH';
+  /** Optional JSON body template sent with the workflow-step request. */
+  workflowStepBodyTemplate?: string;
 };
 
 export type DbMetadataStoredConfig = {
@@ -160,6 +190,19 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
         graphqlCrossTenantOperationIsMutation: Boolean(dec.graphqlCrossTenantOperationIsMutation),
         graphqlAdminOperation: dec.graphqlAdminOperation ?? null,
         graphqlAdminOperationIsMutation: Boolean(dec.graphqlAdminOperationIsMutation),
+        storedXssSubmitPath: dec.storedXssSubmitPath ?? null,
+        storedXssViewPath: dec.storedXssViewPath ?? null,
+        storedXssFieldName: dec.storedXssFieldName ?? null,
+        sqlInjectionPostPath: dec.sqlInjectionPostPath ?? null,
+        sqlInjectionPostField: dec.sqlInjectionPostField ?? null,
+        refundRequestPath: dec.refundRequestPath ?? null,
+        refundTestOrderReference: dec.refundTestOrderReference ?? null,
+        refundOrderFieldName: dec.refundOrderFieldName ?? null,
+        refundAmountFieldName: dec.refundAmountFieldName ?? null,
+        refundOrderTotal: typeof dec.refundOrderTotal === 'number' ? dec.refundOrderTotal : null,
+        workflowLaterStepPath: dec.workflowLaterStepPath ?? null,
+        workflowLaterStepMethod: dec.workflowLaterStepMethod ?? null,
+        workflowStepConfigured: Boolean(dec.workflowStepBodyTemplate),
       };
     } catch {
       apiMasked = { configured: false, error: 'Stored credential envelope could not be read' };

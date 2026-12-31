@@ -606,6 +606,107 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       'Confirm every externally-resolvable subdomain is intentional and maintained; decommission or firewall off staging/legacy hosts that should not be internet-facing.',
   },
+  // ─────────── Stored (persistent) XSS ───────────
+  STORED_XSS_PERSISTED_REFLECTION: {
+    cwe: 'CWE-79: Improper Neutralization of Input During Web Page Generation (Cross-site Scripting)',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:C/C:H/I:H/A:N',
+    attackerNarrative:
+      'A value an attacker stores once (in a profile, comment, review or other persisted field) is later rendered into HTML without output encoding and served to every visitor who views it. Unlike reflected XSS, no per-victim link is needed — the payload fires automatically for anyone who loads the page, enabling session/token theft, account takeover and silent order tampering at scale.',
+    developerRemediation:
+      'Context-encode all stored user input on output (HTML-entity-encode <, >, ", \', &) for every surface that renders it, and deploy a strict Content-Security-Policy. Output encoding is the authoritative fix; input filtering alone is insufficient.',
+  },
+  STORED_XSS_PERSISTED_UNCONFIRMED: {
+    cwe: 'CWE-79: Improper Neutralization of Input During Web Page Generation (Cross-site Scripting)',
+    owasp: 'OWASP A03:2021 Injection',
+    attackerNarrative:
+      'A submitted canary persisted and reappeared on a later page, but unescaped HTML rendering could not be independently confirmed. If any surface renders the stored value without encoding, it becomes a persistent XSS sink reaching every viewer.',
+    developerRemediation:
+      'Manually confirm how the stored value is rendered in every HTML context it reaches, and ensure output encoding is applied uniformly.',
+  },
+  // ─────────── Clickjacking (active framing confirmation) ───────────
+  CLICKJACKING_FRAMING_CONFIRMED: {
+    cwe: 'CWE-1021: Improper Restriction of Rendered UI Layers or Frames',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N',
+    attackerNarrative:
+      'A real browser successfully rendered the page inside a cross-origin iframe, proving neither X-Frame-Options nor a CSP frame-ancestors directive is enforced. An attacker can overlay the framed page with deceptive UI and trick a logged-in victim into clicking actions (add-to-cart, change address, confirm a purchase) they never intended — classic clickjacking.',
+    developerRemediation:
+      'Send "X-Frame-Options: DENY" (or SAMEORIGIN) and a Content-Security-Policy "frame-ancestors \'none\'" (or an explicit allow-list) on every HTML response.',
+  },
+  // ─────────── SQL injection (POST body) ───────────
+  SQLI_POST_ERROR_DISCLOSURE: {
+    cwe: 'CWE-89: Improper Neutralization of Special Elements used in an SQL Command (SQL Injection)',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A POST body parameter was injected with a SQL metacharacter and the server returned a database error string, revealing the parameter reaches an unparameterized query. An attacker can escalate to extracting or modifying arbitrary database contents.',
+    developerRemediation:
+      'Use parameterized queries / prepared statements for every database call; never concatenate request input into SQL. Disable verbose DB errors in production.',
+  },
+  SQLI_POST_BOOLEAN_DIFFERENTIAL: {
+    cwe: 'CWE-89: Improper Neutralization of Special Elements used in an SQL Command (SQL Injection)',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A TRUE vs FALSE boolean condition injected into a POST parameter produced reliably different responses, confirming the input alters the SQL query logic. An attacker can read out the database one inferred bit at a time (blind SQL injection).',
+    developerRemediation:
+      'Use parameterized queries / prepared statements; validate and type-constrain inputs server-side.',
+  },
+  SQLI_POST_TIME_DIFFERENTIAL: {
+    cwe: 'CWE-89: Improper Neutralization of Special Elements used in an SQL Command (SQL Injection)',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A time-delay payload injected into a POST parameter made the server respond measurably slower, confirming injected SQL executes (blind time-based SQL injection) even when no data or error is reflected.',
+    developerRemediation:
+      'Use parameterized queries / prepared statements; validate and type-constrain inputs server-side.',
+  },
+  // ─────────── Refund-logic abuse ───────────
+  REFUND_AMOUNT_NOT_VALIDATED: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'A refund request carrying an amount greater than (or otherwise inconsistent with) the original order total was accepted by the server. An attacker can request refunds exceeding what they paid, draining funds directly.',
+    developerRemediation:
+      'Recompute the maximum refundable amount server-side from the authoritative captured-payment record; reject any refund request whose amount exceeds the remaining refundable balance.',
+  },
+  REFUND_DOUBLE_REQUEST_ACCEPTED: {
+    cwe: 'CWE-841: Improper Enforcement of Behavioral Workflow',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The same refund request was accepted more than once for one order, indicating no server-side idempotency on refunds. An attacker can replay a single legitimate refund to be paid out repeatedly.',
+    developerRemediation:
+      'Enforce refund idempotency keyed by order/payment and a client idempotency key; track issued refunds against the captured amount and reject duplicates atomically.',
+  },
+  REFUND_REQUEST_ACCEPTED_POTENTIAL: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'A refund-request probe returned a success-like response, which warrants manual review even though the monetary effect could not be independently confirmed from the HTTP layer alone.',
+    developerRemediation:
+      'Manually verify refund authorization, amount validation and idempotency against the authoritative payment record.',
+  },
+  // ─────────── Workflow / step-order bypass ───────────
+  WORKFLOW_STEP_ORDER_NOT_ENFORCED: {
+    cwe: 'CWE-841: Improper Enforcement of Behavioral Workflow',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'A later workflow step was accepted without its required prerequisite steps having been completed, proving the server does not enforce step order. An attacker can skip validation, payment-prerequisite or approval steps and reach a privileged state directly.',
+    developerRemediation:
+      'Track workflow state server-side and verify, on every step, that all required prior steps for that session/order are complete before proceeding; reject out-of-order requests.',
+  },
+  WORKFLOW_STEP_ORDER_POTENTIAL: {
+    cwe: 'CWE-841: Improper Enforcement of Behavioral Workflow',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'A later workflow step returned a success-like response when invoked out of order, which warrants manual review even though a resulting state change could not be independently confirmed.',
+    developerRemediation:
+      'Manually verify the server rejects this step when its prerequisites are incomplete; enforce server-side workflow state.',
+  },
 };
 
 /** Prefix fallbacks so every finding class still gets professional framing. */

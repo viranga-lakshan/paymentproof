@@ -61,6 +61,25 @@ const OTHER_FINANCIAL_ACTION_KEYWORDS_EXCLUDING_WEBHOOK =
 const COUPON_OR_RACE_ALLOWED_PATH_RE = /\/(cart|basket|bag)s?(\/|\?|$)|\/(coupons?|promos?|discounts?|vouchers?)(\/|\?|$)/i;
 
 /**
+ * Hard-blocked keywords for the SAFE_ACTIVE content-write probes (stored_xss_probe,
+ * sqli_post_probe): every PAYMENT_OR_STATE_KEYWORD plus account-destroying/session
+ * actions. Content writes (create/update/submit of a profile/comment/review/search)
+ * are intentionally NOT blocked — those are the surfaces these probes target.
+ */
+const WRITE_PROBE_BLOCKED_RE =
+  /\/(checkout|pay|payment|charge|capture|refund|cancel|void|settle|confirm|webhook|ipn|place-order|complete-order|process-payment|logout|signout|sign-out|log-out|reset-password|change-password|delete|remove|destroy)\b/i;
+
+/** The only paths an authorized refund-abuse probe may ever target: a refund/return/RMA REQUEST endpoint. */
+const REFUND_ABUSE_ALLOWED_PATH_RE = /\/(refunds?|returns?|rma)\b/i;
+
+/** Hard-blocked keywords for refund-abuse probes, deliberately excluding refund/return/rma themselves (the one path this purpose is allowed to touch). */
+const REFUND_ABUSE_OTHER_FINANCIAL_RE =
+  /\/(checkout|pay|payment|charge|capture|cancel|void|settle|webhook|ipn|place-order|complete-order|process-payment)\b/i;
+
+/** Hard-blocked keywords for workflow-bypass probes: real money-movement/charge actions, independent of authorization. The admin-configured intermediate step path is otherwise permitted. */
+const WORKFLOW_FINANCIAL_BLOCKED_RE = /\/(pay|payment|charge|capture|refund|void|settle|webhooks?|ipn)\b/i;
+
+/**
  * Classifies an HTTP request before it is sent to a live production target.
  * Unknown or potentially state-changing requests (including legacy GET routes
  * with side-effect keywords) default to blocked.
@@ -278,6 +297,86 @@ export function classifyProductionRequest(
         classification: 'AUTHORIZED_ACTIVE_MUTATION',
         allowed: true,
         reason: `Admin-approved ${options.purpose === 'authorized_coupon_abuse_test' ? 'PAYMENT_COUPON_ABUSE_TEST' : 'PAYMENT_RACE_CONDITION_TEST'} module with explicit per-website non-production authorization; restricted to a cart/basket/coupon-apply endpoint.`,
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
+    if (upperMethod === 'POST' && (options.purpose === 'stored_xss_probe' || options.purpose === 'sqli_post_probe')) {
+      // SAFE_ACTIVE content-write probes. They write only a benign value
+      // (an inert stored-XSS canary, or a bounded SQLi probe string) to an
+      // admin-configured content surface. Hard floor, independent of the
+      // module tick: never permitted against payment/order/session or
+      // account-destroying paths.
+      if (WRITE_PROBE_BLOCKED_RE.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Content-write probes are never permitted against payment, order, session, or account-destroying endpoints.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'SAFE_READ',
+        allowed: true,
+        reason: `Bounded SAFE_ACTIVE ${options.purpose === 'stored_xss_probe' ? 'stored-XSS canary write' : 'SQL-injection POST probe'} to an admin-configured content surface; no payment/order/session mutation.`,
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
+    if (options.purpose === 'authorized_refund_abuse_test') {
+      // Reuses the same two-flag authorization as active cart tampering
+      // (PAYMENT_REFUND_ABUSE_TEST tag + activeTamperingAuthorized), same risk
+      // class. Hard floor, independent of authorization: only ever against a
+      // refund/return/RMA REQUEST path, and never if it also carries another
+      // checkout/payment/charge/capture path.
+      if (REFUND_ABUSE_OTHER_FINANCIAL_RE.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Refund-abuse probes are never permitted against checkout, payment, charge, capture, cancel, void, or settle endpoints, regardless of authorization.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      if (!REFUND_ABUSE_ALLOWED_PATH_RE.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Refund-abuse probes are restricted to a configured refund/return/RMA request endpoint.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'AUTHORIZED_ACTIVE_MUTATION',
+        allowed: true,
+        reason: 'Admin-approved PAYMENT_REFUND_ABUSE_TEST module with explicit per-website non-production authorization; restricted to a configured refund/return/RMA request endpoint.',
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
+    if (options.purpose === 'authorized_workflow_bypass_test') {
+      // Reuses the same two-flag authorization as active cart tampering
+      // (WORKFLOW_BYPASS_TEST tag + activeTamperingAuthorized), same risk
+      // class. Hard floor, independent of authorization: never permitted
+      // against real money-movement/charge actions
+      // (pay/charge/capture/refund/void/settle/webhook/ipn). The
+      // admin-configured intermediate workflow-step path is otherwise allowed
+      // so step-order enforcement can be tested without moving money.
+      if (WORKFLOW_FINANCIAL_BLOCKED_RE.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Workflow-bypass probes are never permitted against payment, charge, capture, refund, void, settle, or webhook endpoints, regardless of authorization.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'AUTHORIZED_ACTIVE_MUTATION',
+        allowed: true,
+        reason: 'Admin-approved WORKFLOW_BYPASS_TEST module with explicit per-website non-production authorization; restricted to the admin-configured intermediate workflow step and hard-blocked from money-movement actions.',
         endpoint: pathname,
         method: upperMethod,
       };
