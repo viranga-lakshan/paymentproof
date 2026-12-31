@@ -538,6 +538,40 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       'Store session credentials in HttpOnly, Secure, SameSite cookies rather than localStorage/sessionStorage.',
   },
+  SRI_MISSING_ON_CROSS_ORIGIN_RESOURCE: {
+    cwe: 'CWE-353: Missing Support for Integrity Check',
+    owasp: 'OWASP A08:2021 Software and Data Integrity Failures',
+    cvssVector: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:H/I:H/A:N',
+    attackerNarrative:
+      'A cross-origin script or stylesheet loads with no Subresource Integrity hash. If that third-party host (or its CDN/DNS) is ever compromised, the attacker-controlled content is executed on this site with no browser-side check — the standard delivery path for a Magecart-style skimmer.',
+    developerRemediation:
+      'Add a matching integrity="sha384-..." attribute and crossorigin="anonymous" to every cross-origin <script>/<link> tag, or self-host the resource instead.',
+  },
+  SCRIPT_NEW_THIRD_PARTY_SCRIPT: {
+    cwe: 'CWE-829: Inclusion of Functionality from Untrusted Control Sphere',
+    owasp: 'OWASP A08:2021 Software and Data Integrity Failures',
+    attackerNarrative:
+      'A third-party script that was not present in the previous scan has appeared. This is routine after a legitimate vendor change, but it is also exactly what a planted card-skimmer looks like from the outside — a new, unreviewed script now runs on the page.',
+    developerRemediation:
+      'Confirm with the team that this script was added intentionally. If unrecognized, treat it as a possible compromise and investigate immediately, especially if it loads on or near checkout.',
+  },
+  SCRIPT_CONTENT_CHANGED: {
+    cwe: 'CWE-829: Inclusion of Functionality from Untrusted Control Sphere',
+    owasp: 'OWASP A08:2021 Software and Data Integrity Failures',
+    attackerNarrative:
+      'A same-origin script\'s content changed since the previous scan. Expected after a normal deploy, but an unexplained change to a checkout/payment-adjacent script is also how skimming code gets planted on an already-compromised host.',
+    developerRemediation:
+      'Confirm the change matches a known deploy/release. If unexplained, especially on a payment-adjacent script, treat it as a possible compromise.',
+  },
+  DEPENDENCY_KNOWN_CVE: {
+    cwe: 'CWE-1104: Use of Unmaintained Third Party Components',
+    owasp: 'OWASP A06:2021 Vulnerable and Outdated Components',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:L',
+    attackerNarrative:
+      'A client-side library with a publicly known, already-disclosed vulnerability is loaded on the page. An attacker can look up the exact same advisory and use its documented exploit technique against any visitor.',
+    developerRemediation:
+      'Upgrade the affected library past the vulnerable version range and review each listed advisory for exploitability in this application\'s specific usage.',
+  },
 };
 
 /** Prefix fallbacks so every finding class still gets professional framing. */

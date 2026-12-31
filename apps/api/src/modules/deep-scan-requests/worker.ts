@@ -31,6 +31,9 @@ import { runCouponAbuseTest } from './coupon-abuse-test';
 import { runRaceConditionTests } from './race-condition-tests';
 import { runGraphqlAuthorizationChecks } from './graphql-authz-tests';
 import { runApiRateLimitProbe } from './api-rate-limit-probe';
+import { runSriCheck } from './sri-check';
+import { runScriptChangeMonitor, type ScriptBaselineEntry } from './script-change-monitor';
+import { runDependencyCveCheck } from './dependency-cve-check';
 import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
@@ -187,6 +190,7 @@ export function startDeepScanWorker(): () => Promise<void> {
         const rawFindings: Array<Record<string, unknown>> = [];
         const discoveredApiSet = new Set<string>();
         let passiveModules: ScanModule[] | undefined;
+        let scriptBaseline: ScriptBaselineEntry[] | undefined;
         let browserAssessment: BrowserAssessmentResult | undefined;
         let apiGraphqlAssessment: Omit<AdvancedApiGraphqlResult, 'findings'> | undefined;
         let paymentAssessment: Omit<PaymentSecurityAssessmentResult, 'findings'> | undefined;
@@ -738,6 +742,64 @@ export function startDeepScanWorker(): () => Promise<void> {
           moduleStatuses.push({ module: 'FILE_UPLOAD_PROBE_SAFE', label: 'Insecure File Upload Probe', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
 
+        // 4g. Subresource Integrity (SRI) Check
+        if (approvedModules.has('SRI_CHECK_SAFE')) {
+          try {
+            const sriRes = await runSriCheck(request.websiteUrl, approvedScope);
+            rawFindings.push(...sriRes.findings);
+            summaries.push(sriRes.summary);
+            scopeNotes.push(sriRes.scopeNote);
+            testedParameters += sriRes.testedParameters;
+            requestsSent += sriRes.requestsSent;
+            tested.push(...sriRes.tested);
+            moduleStatuses.push({ module: 'SRI_CHECK_SAFE', label: 'Subresource Integrity Check', status: 'COMPLETED', summary: sriRes.summary, findingCount: sriRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'SRI check failed';
+            moduleStatuses.push({ module: 'SRI_CHECK_SAFE', label: 'Subresource Integrity Check', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'SRI_CHECK_SAFE', label: 'Subresource Integrity Check', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4h. Magecart-Style Script-Change Monitoring
+        if (approvedModules.has('SCRIPT_CHANGE_MONITOR_SAFE')) {
+          try {
+            const scriptRes = await runScriptChangeMonitor(request.websiteUrl, approvedScope, job.requestId, job.organizationId);
+            rawFindings.push(...scriptRes.findings);
+            summaries.push(scriptRes.summary);
+            scopeNotes.push(scriptRes.scopeNote);
+            testedParameters += scriptRes.testedParameters;
+            requestsSent += scriptRes.requestsSent;
+            tested.push(...scriptRes.tested);
+            scriptBaseline = scriptRes.scriptBaseline;
+            moduleStatuses.push({ module: 'SCRIPT_CHANGE_MONITOR_SAFE', label: 'Script-Change Monitoring', status: 'COMPLETED', summary: scriptRes.summary, findingCount: scriptRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Script-change monitoring failed';
+            moduleStatuses.push({ module: 'SCRIPT_CHANGE_MONITOR_SAFE', label: 'Script-Change Monitoring', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'SCRIPT_CHANGE_MONITOR_SAFE', label: 'Script-Change Monitoring', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4i. Dependency / Known-CVE Matching
+        if (approvedModules.has('DEPENDENCY_CVE_CHECK_SAFE')) {
+          try {
+            const cveRes = await runDependencyCveCheck(request.websiteUrl, approvedScope);
+            rawFindings.push(...cveRes.findings);
+            summaries.push(cveRes.summary);
+            scopeNotes.push(cveRes.scopeNote);
+            testedParameters += cveRes.testedParameters;
+            requestsSent += cveRes.requestsSent;
+            tested.push(...cveRes.tested);
+            moduleStatuses.push({ module: 'DEPENDENCY_CVE_CHECK_SAFE', label: 'Dependency / Known-CVE Matching', status: 'COMPLETED', summary: cveRes.summary, findingCount: cveRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Dependency CVE check failed';
+            moduleStatuses.push({ module: 'DEPENDENCY_CVE_CHECK_SAFE', label: 'Dependency / Known-CVE Matching', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'DEPENDENCY_CVE_CHECK_SAFE', label: 'Dependency / Known-CVE Matching', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
         // 5. API Authentication / IDOR Review
         if (approvedModules.has('API_SECURITY')) {
           if (!securityConfig?.apiAuthzConfigured || !securityConfig.apiAuthzConfigEnc) {
@@ -1177,6 +1239,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           moduleStatuses,
           findings: findingsWithNarrative,
           ...(findingDelta ? { findingDelta } : {}),
+          ...(scriptBaseline ? { scriptBaseline } : {}),
         };
         const completed = await prisma.$executeRawUnsafe(
           `UPDATE "DeepScanRun"

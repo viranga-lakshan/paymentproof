@@ -923,6 +923,9 @@ function extraModuleFlags(row: { approvedModules?: unknown; requestedModules?: u
     raceConditionTestEnabled: active.includes('PAYMENT_RACE_CONDITION_TEST'),
     graphqlAuthzTestsEnabled: active.includes('API_GRAPHQL_AUTHZ_TESTS'),
     rateLimitProbeEnabled: active.includes('API_RATE_LIMIT_PROBE_SAFE'),
+    sriCheckEnabled: active.includes('SRI_CHECK_SAFE'),
+    scriptChangeMonitorEnabled: active.includes('SCRIPT_CHANGE_MONITOR_SAFE'),
+    dependencyCveCheckEnabled: active.includes('DEPENDENCY_CVE_CHECK_SAFE'),
   };
 }
 
@@ -947,6 +950,9 @@ const adminConfigSchema = z.object({
   raceConditionTestEnabled: z.boolean().optional(),
   graphqlAuthzTestsEnabled: z.boolean().optional(),
   rateLimitProbeEnabled: z.boolean().optional(),
+  sriCheckEnabled: z.boolean().optional(),
+  scriptChangeMonitorEnabled: z.boolean().optional(),
+  dependencyCveCheckEnabled: z.boolean().optional(),
   // Dedicated, admin-only, MFA-gated confirmation that this specific website
   // is a non-production environment whose owner authorized active cart
   // quantity/price/discount tampering probes. Setting this true is what also
@@ -1024,6 +1030,9 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(input.raceConditionTestEnabled ?? extraModuleFlags(found).raceConditionTestEnabled ? ['PAYMENT_RACE_CONDITION_TEST'] : []),
     ...(input.graphqlAuthzTestsEnabled ?? extraModuleFlags(found).graphqlAuthzTestsEnabled ? ['API_GRAPHQL_AUTHZ_TESTS'] : []),
     ...(input.rateLimitProbeEnabled ?? extraModuleFlags(found).rateLimitProbeEnabled ? ['API_RATE_LIMIT_PROBE_SAFE'] : []),
+    ...(input.sriCheckEnabled ?? extraModuleFlags(found).sriCheckEnabled ? ['SRI_CHECK_SAFE'] : []),
+    ...(input.scriptChangeMonitorEnabled ?? extraModuleFlags(found).scriptChangeMonitorEnabled ? ['SCRIPT_CHANGE_MONITOR_SAFE'] : []),
+    ...(input.dependencyCveCheckEnabled ?? extraModuleFlags(found).dependencyCveCheckEnabled ? ['DEPENDENCY_CVE_CHECK_SAFE'] : []),
   ];
   await prisma.deepScanRequest.update({
     where: { id: found.id },

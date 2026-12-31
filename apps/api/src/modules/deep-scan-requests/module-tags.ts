@@ -99,4 +99,17 @@ export const IMPLEMENTED_DEEP_SCAN_MODULES: readonly string[] = [
   // kicks in, each followed by a backoff pause. A behavior observation, not
   // a load test. See api-rate-limit-probe.ts.
   'API_RATE_LIMIT_PROBE_SAFE',
+  // Passive SRI check: flags cross-origin <script>/<link rel=stylesheet>
+  // resources with no integrity attribute. Read-only, single homepage fetch.
+  'SRI_CHECK_SAFE',
+  // Magecart-style script-change monitoring: compares this run's script
+  // inventory against the previous completed run's stored baseline for the
+  // same request. Read-only; never fetches third-party script content.
+  // See script-change-monitor.ts.
+  'SCRIPT_CHANGE_MONITOR_SAFE',
+  // Dependency/CVE matching for identifiable client-side JS libraries via
+  // OSV.dev's public API, capped at 20 lookups per scan. Read-only; the OSV
+  // lookup is the tool's own research request, not a request to the target.
+  // See dependency-cve-check.ts.
+  'DEPENDENCY_CVE_CHECK_SAFE',
 ];
