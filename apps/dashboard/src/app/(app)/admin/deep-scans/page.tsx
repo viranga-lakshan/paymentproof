@@ -30,6 +30,9 @@ type MaskedConfig = {
   xxeProbeEnabled?: boolean;
   fileUploadProbeEnabled?: boolean;
   passwordResetChecksEnabled?: boolean;
+  webhookSecurityTestsEnabled?: boolean;
+  couponAbuseTestEnabled?: boolean;
+  raceConditionTestEnabled?: boolean;
   approvedScope: string[];
   dbConnectionTimeoutMs: number;
   ssrfCallbackServiceConfigured: boolean;
@@ -58,6 +61,11 @@ type MaskedConfig = {
     adminOnlyEndpointPath?: string | null;
     passwordResetRequestPath?: string | null;
     passwordResetEmailField?: string | null;
+    webhookEndpointPath?: string | null;
+    webhookSignatureHeaderName?: string | null;
+    couponApplyPath?: string | null;
+    couponTestCode?: string | null;
+    couponCodeFieldName?: string | null;
   };
   dbMetadata: {
     configured: boolean;
@@ -210,6 +218,9 @@ const MODULE_LABELS: Record<string, string> = {
   FILE_UPLOAD_PROBE_SAFE: 'Insecure file-upload acceptance/exposure check',
   MUTATING_AUTHZ_TESTS: 'Mutating authorization tests (BOLA write, mass assignment, privilege escalation, BFLA — state-changing, staging only)',
   PASSWORD_RESET_CHECKS_SAFE: 'Password-reset flow checks (enumeration, host-header injection, token shape)',
+  PAYMENT_WEBHOOK_SECURITY_TESTS: 'Webhook signature & replay acceptance tests (state-changing, staging only)',
+  PAYMENT_COUPON_ABUSE_TEST: 'Coupon double-redemption test (state-changing, staging only)',
+  PAYMENT_RACE_CONDITION_TEST: 'Coupon race-condition test (state-changing, staging only)',
   AUTHENTICATION: 'Authentication (not implemented)',
   CONFIGURATION: 'Backend configuration (not implemented)',
   TLS_HEADERS: 'TLS and headers (covered by passive scan)',
@@ -234,6 +245,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [xxeProbeEnabled, setXxeProbeEnabled] = React.useState(cfg?.xxeProbeEnabled ?? false);
   const [fileUploadProbeEnabled, setFileUploadProbeEnabled] = React.useState(cfg?.fileUploadProbeEnabled ?? false);
   const [passwordResetChecksEnabled, setPasswordResetChecksEnabled] = React.useState(cfg?.passwordResetChecksEnabled ?? false);
+  const [webhookSecurityTestsEnabled, setWebhookSecurityTestsEnabled] = React.useState(cfg?.webhookSecurityTestsEnabled ?? false);
+  const [couponAbuseTestEnabled, setCouponAbuseTestEnabled] = React.useState(cfg?.couponAbuseTestEnabled ?? false);
+  const [raceConditionTestEnabled, setRaceConditionTestEnabled] = React.useState(cfg?.raceConditionTestEnabled ?? false);
   const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
   const [dbTimeoutMs, setDbTimeoutMs] = React.useState(cfg?.dbConnectionTimeoutMs ?? 5000);
   const [editCompanyName, setEditCompanyName] = React.useState(item.companyName);
@@ -270,6 +284,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [adminOnlyEndpointPath, setAdminOnlyEndpointPath] = React.useState(cfg?.apiAuthz.adminOnlyEndpointPath ?? '');
   const [passwordResetRequestPath, setPasswordResetRequestPath] = React.useState(cfg?.apiAuthz.passwordResetRequestPath ?? '');
   const [passwordResetEmailField, setPasswordResetEmailField] = React.useState(cfg?.apiAuthz.passwordResetEmailField ?? 'email');
+  const [webhookEndpointPath, setWebhookEndpointPath] = React.useState(cfg?.apiAuthz.webhookEndpointPath ?? '');
+  const [webhookSignatureHeaderName, setWebhookSignatureHeaderName] = React.useState(cfg?.apiAuthz.webhookSignatureHeaderName ?? '');
+  const [couponApplyPath, setCouponApplyPath] = React.useState(cfg?.apiAuthz.couponApplyPath ?? '');
+  const [couponTestCode, setCouponTestCode] = React.useState(cfg?.apiAuthz.couponTestCode ?? '');
+  const [couponCodeFieldName, setCouponCodeFieldName] = React.useState(cfg?.apiAuthz.couponCodeFieldName ?? '');
 
   const [dbConnectionString, setDbConnectionString] = React.useState('');
   const [showSecrets, setShowSecrets] = React.useState(true);
@@ -295,6 +314,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     setXxeProbeEnabled(cfg.xxeProbeEnabled ?? false);
     setFileUploadProbeEnabled(cfg.fileUploadProbeEnabled ?? false);
     setPasswordResetChecksEnabled(cfg.passwordResetChecksEnabled ?? false);
+    setWebhookSecurityTestsEnabled(cfg.webhookSecurityTestsEnabled ?? false);
+    setCouponAbuseTestEnabled(cfg.couponAbuseTestEnabled ?? false);
+    setRaceConditionTestEnabled(cfg.raceConditionTestEnabled ?? false);
     setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
     setDbTimeoutMs(cfg.dbConnectionTimeoutMs ?? 5000);
     if (cfg.apiAuthz.configured) {
@@ -323,6 +345,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
       setAdminOnlyEndpointPath(cfg.apiAuthz.adminOnlyEndpointPath ?? '');
       setPasswordResetRequestPath(cfg.apiAuthz.passwordResetRequestPath ?? '');
       setPasswordResetEmailField(cfg.apiAuthz.passwordResetEmailField ?? 'email');
+      setWebhookEndpointPath(cfg.apiAuthz.webhookEndpointPath ?? '');
+      setWebhookSignatureHeaderName(cfg.apiAuthz.webhookSignatureHeaderName ?? '');
+      setCouponApplyPath(cfg.apiAuthz.couponApplyPath ?? '');
+      setCouponTestCode(cfg.apiAuthz.couponTestCode ?? '');
+      setCouponCodeFieldName(cfg.apiAuthz.couponCodeFieldName ?? '');
     }
   }, [cfg, item.websiteHost]);
 
@@ -363,6 +390,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           xxeProbeEnabled,
           fileUploadProbeEnabled,
           passwordResetChecksEnabled,
+          webhookSecurityTestsEnabled,
+          couponAbuseTestEnabled,
+          raceConditionTestEnabled,
           approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
           dbConnectionTimeoutMs: dbTimeoutMs,
           companyName: editCompanyName.trim() || undefined,
@@ -418,6 +448,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           adminOnlyEndpointPath: adminOnlyEndpointPath.trim() || undefined,
           passwordResetRequestPath: passwordResetRequestPath.trim() || undefined,
           passwordResetEmailField: passwordResetEmailField.trim() || undefined,
+          webhookEndpointPath: webhookEndpointPath.trim() || undefined,
+          webhookSignatureHeaderName: webhookSignatureHeaderName.trim() || undefined,
+          couponApplyPath: couponApplyPath.trim() || undefined,
+          couponTestCode: couponTestCode.trim() || undefined,
+          couponCodeFieldName: couponCodeFieldName.trim() || undefined,
           ...(authType === 'SESSION_LOGIN'
             ? {
                 loginPath: loginPath.trim() || undefined,
@@ -559,6 +594,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={xxeProbeEnabled} onChange={(e) => setXxeProbeEnabled(e.target.checked)} /> XXE Out-of-Band Verification</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={fileUploadProbeEnabled} onChange={(e) => setFileUploadProbeEnabled(e.target.checked)} /> Insecure File-Upload Check</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={passwordResetChecksEnabled} onChange={(e) => setPasswordResetChecksEnabled(e.target.checked)} /> Password-Reset Flow Checks</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={webhookSecurityTestsEnabled} onChange={(e) => setWebhookSecurityTestsEnabled(e.target.checked)} /> Webhook Signature &amp; Replay Tests</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={couponAbuseTestEnabled} onChange={(e) => setCouponAbuseTestEnabled(e.target.checked)} /> Coupon Double-Redemption Test</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={raceConditionTestEnabled} onChange={(e) => setRaceConditionTestEnabled(e.target.checked)} /> Coupon Race-Condition Test</label>
           </div>
           <div className="space-y-1 rounded-md border border-amber-600/40 bg-amber-950/20 p-2">
             <label className="flex items-center gap-2 text-xs font-medium text-amber-200">
@@ -569,7 +607,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
               State-changing. Only enable this if you have personally confirmed, with the website owner, that <strong>{item.websiteHost}</strong> is a
               non-production environment and that active quantity/price/discount tampering requests are authorized here. The probe is restricted to
               pre-checkout cart/basket endpoints and never touches checkout, payment, webhook, refund, or order-finalization paths regardless of this
-              setting.
+              setting. This same confirmation also gates the Webhook Signature &amp; Replay, Coupon Double-Redemption, and Coupon Race-Condition tests
+              above (same risk class) &mdash; each additionally requires its own tag ticked and its own endpoint configured below.
             </p>
           </div>
           <div className="space-y-1 rounded-md border border-amber-600/40 bg-amber-950/20 p-2">
@@ -752,6 +791,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <Field id={`${item.id}-admin-only-path`} label="Admin/elevated-only endpoint (optional, for BFLA)"><Input placeholder="e.g. /api/admin/users" value={adminOnlyEndpointPath} onChange={(e) => setAdminOnlyEndpointPath(e.target.value)} /></Field>
             <Field id={`${item.id}-reset-path`} label="Password-reset request path (optional)"><Input placeholder="e.g. /auth/forgot-password" value={passwordResetRequestPath} onChange={(e) => setPasswordResetRequestPath(e.target.value)} /></Field>
             <Field id={`${item.id}-reset-email-field`} label="Password-reset email field name"><Input value={passwordResetEmailField} onChange={(e) => setPasswordResetEmailField(e.target.value)} /></Field>
+            <Field id={`${item.id}-webhook-path`} label="Webhook/IPN endpoint (required for Webhook Signature & Replay Tests)"><Input placeholder="e.g. /webhooks/stripe" value={webhookEndpointPath} onChange={(e) => setWebhookEndpointPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-webhook-sig-header`} label="Webhook signature header name"><Input placeholder="e.g. Stripe-Signature (defaults to x-webhook-signature)" value={webhookSignatureHeaderName} onChange={(e) => setWebhookSignatureHeaderName(e.target.value)} /></Field>
+            <Field id={`${item.id}-coupon-path`} label="Coupon/cart-apply endpoint (required for Coupon tests)"><Input placeholder="e.g. /cart/apply-coupon" value={couponApplyPath} onChange={(e) => setCouponApplyPath(e.target.value)} /></Field>
+            <Field id={`${item.id}-coupon-code`} label="Admin-confirmed valid test coupon code"><Input placeholder="A code you confirmed is redeemable on the test cart" value={couponTestCode} onChange={(e) => setCouponTestCode(e.target.value)} /></Field>
+            <Field id={`${item.id}-coupon-field`} label="Coupon code JSON field name"><Input placeholder="Defaults to couponCode" value={couponCodeFieldName} onChange={(e) => setCouponCodeFieldName(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-a-email`} label="Test account A email"><Input value={accountAEmail} onChange={(e) => setAccountAEmail(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-a-pass`} label="Test account A password"><Input type={showSecrets ? 'text' : 'password'} autoComplete="off" placeholder={cfg?.apiAuthz.hasAccountAPassword ? 'Saved (enter new password to replace)' : 'Optional password'} value={accountAPassword} onChange={(e) => setAccountAPassword(e.target.value)} /></Field>
             <Field id={`${item.id}-acc-b-email`} label="Test account B email"><Input value={accountBEmail} onChange={(e) => setAccountBEmail(e.target.value)} /></Field>

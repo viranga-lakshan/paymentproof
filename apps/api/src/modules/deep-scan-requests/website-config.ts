@@ -43,6 +43,17 @@ export type ApiAuthzStoredConfig = {
   passwordResetRequestPath?: string;
   /** JSON field name the reset-request endpoint expects for the account email. Defaults to "email". */
   passwordResetEmailField?: string;
+  // --- Payment business-logic tests (FULL tier; reuse activeTamperingAuthorized, see module-tags.ts) ---
+  /** The webhook/IPN endpoint to probe for signature-verification and replay acceptance (e.g. "/webhooks/stripe"). Required to run PAYMENT_WEBHOOK_SECURITY_TESTS; never guessed. */
+  webhookEndpointPath?: string;
+  /** HTTP header name the target expects a webhook signature in (e.g. "Stripe-Signature"). Defaults to "x-webhook-signature" if not set. */
+  webhookSignatureHeaderName?: string;
+  /** The cart/coupon-apply endpoint (e.g. "/cart/apply-coupon"). Required to run PAYMENT_COUPON_ABUSE_TEST and PAYMENT_RACE_CONDITION_TEST; never guessed. */
+  couponApplyPath?: string;
+  /** A coupon/promo code the admin confirms is valid/redeemable on the test cart, used only to probe double-redemption/race behavior. Never a real customer-facing code. */
+  couponTestCode?: string;
+  /** JSON field name the coupon-apply endpoint expects for the code. Defaults to "couponCode". */
+  couponCodeFieldName?: string;
 };
 
 export type DbMetadataStoredConfig = {
@@ -128,6 +139,11 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
         adminOnlyEndpointPath: dec.adminOnlyEndpointPath ?? null,
         passwordResetRequestPath: dec.passwordResetRequestPath ?? null,
         passwordResetEmailField: dec.passwordResetEmailField ?? null,
+        webhookEndpointPath: dec.webhookEndpointPath ?? null,
+        webhookSignatureHeaderName: dec.webhookSignatureHeaderName ?? null,
+        couponApplyPath: dec.couponApplyPath ?? null,
+        couponTestCode: dec.couponTestCode ?? null,
+        couponCodeFieldName: dec.couponCodeFieldName ?? null,
       };
     } catch {
       apiMasked = { configured: false, error: 'Stored credential envelope could not be read' };

@@ -412,6 +412,59 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       'Use a cryptographically random reset token of at least 128 bits of entropy, never return it in an API response body, and invalidate it after a short expiry or first use.',
   },
+  WEBHOOK_NO_SIGNATURE_ACCEPTED: {
+    cwe: 'CWE-345: Insufficient Verification of Data Authenticity',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The webhook endpoint accepted a request carrying no signature header at all. Anyone who finds the webhook URL can forge arbitrary payment/order events -- marking orders paid, triggering fulfillment, or issuing refunds -- without ever possessing the provider secret.',
+    developerRemediation:
+      "Reject any webhook request missing its provider's signature header before any business logic runs, returning 400/401 immediately.",
+  },
+  WEBHOOK_INVALID_SIGNATURE_ACCEPTED: {
+    cwe: 'CWE-347: Improper Verification of Cryptographic Signature',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The webhook endpoint accepted a request with a forged signature value instead of rejecting it. The provider signature is the only thing distinguishing a legitimate event from an attacker-crafted one; without real verification, anyone can forge events.',
+    developerRemediation:
+      "Verify the webhook provider's HMAC/signature over the raw request body server-side using a constant-time comparison before processing any event.",
+  },
+  WEBHOOK_REPLAY_ACCEPTED: {
+    cwe: 'CWE-294: Authentication Bypass by Capture-replay',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The same event payload was accepted twice. An attacker who intercepts or guesses one valid webhook call could resend it repeatedly, double-processing a payment confirmation or fulfillment event.',
+    developerRemediation:
+      'Persist processed event IDs and reject duplicates, and reject timestamps outside a short tolerance window, independent of signature validity.',
+  },
+  COUPON_DOUBLE_REDEMPTION_CONFIRMED: {
+    cwe: 'CWE-841: Improper Enforcement of Behavioral Workflow',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The same coupon/promo code was applied more than once to a single cart. An attacker can stack unlimited discounts onto a single order, or apply a single-use code repeatedly across many orders.',
+    developerRemediation:
+      'Track coupon redemptions per cart/order server-side (not just client UI state) and reject a second application of the same code.',
+  },
+  COUPON_DOUBLE_REDEMPTION_POTENTIAL: {
+    cwe: 'CWE-841: Improper Enforcement of Behavioral Workflow',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'Reapplying the same coupon code returned a success response, which is itself a warning sign even though the resulting discount amount could not be independently confirmed.',
+    developerRemediation:
+      'Manually verify the cart total after resubmitting the same coupon code; a 2xx response to a repeat application should not occur regardless.',
+  },
+  COUPON_RACE_CONDITION_CONFIRMED: {
+    cwe: 'CWE-362: Concurrent Execution using Shared Resource with Improper Synchronization (Race Condition)',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'Firing a small number of simultaneous requests let the same one-time-use coupon be applied more than once. An attacker can script concurrent requests to bypass any single-use or quantity limit the application believes it enforces.',
+    developerRemediation:
+      'Serialize redemption of one-time-use resources with a database-level lock, unique constraint, or atomic check-and-set so only one concurrent request can succeed.',
+  },
   BROWSER_SENSITIVE_STORAGE_KEYS: {
     cwe: 'CWE-922: Insecure Storage of Sensitive Information',
     owasp: 'OWASP A05:2021 Security Misconfiguration',
