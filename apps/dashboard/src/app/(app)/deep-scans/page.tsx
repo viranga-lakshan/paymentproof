@@ -28,6 +28,7 @@ type SqlFinding = {
   classification?: 'CONFIRMED' | 'POTENTIAL' | 'INFORMATIONAL' | string;
   description: string;
   recommendation: string;
+  attackerNarrative?: string;
   evidence: Record<string, string | number | boolean>;
 };
 
@@ -50,6 +51,10 @@ type SqlRunResult = {
   findings: SqlFinding[];
   callbackIds?: string[];
   findingDelta?: { new: string[]; persistent: string[]; resolved: string[] };
+  riskRating?: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'MINIMAL' | string;
+  postureScore?: number;
+  executiveNarrative?: string;
+  tokenCapabilities?: Array<{ path: string; withTokenReachable: boolean; withoutTokenReachable: boolean; sensitive: boolean }>;
 };
 
 type DeepScanRun = {
@@ -75,6 +80,12 @@ function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'accent' {
   if (status === 'FAILED') return 'danger';
   if (status === 'QUEUED' || status === 'RUNNING') return 'warn';
   return 'accent';
+}
+function riskRatingTone(rating: string): 'ok' | 'warn' | 'danger' | 'neutral' {
+  if (rating === 'CRITICAL' || rating === 'HIGH') return 'danger';
+  if (rating === 'MEDIUM') return 'warn';
+  if (rating === 'LOW' || rating === 'MINIMAL') return 'ok';
+  return 'neutral';
 }
 
 function findingTone(severity: string): 'danger' | 'warn' | 'info' | 'neutral' {
@@ -309,6 +320,20 @@ export default function DeepScanAccessPage() {
                           {run.error && <p className="text-sm text-danger">{run.error}</p>}
                           {run.results && (
                             <>
+                              {run.results.riskRating && (
+                                <div className="rounded-md border border-border bg-surface-2 p-3">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-semibold uppercase tracking-wide text-muted">Overall Risk</span>
+                                    <Badge tone={riskRatingTone(run.results.riskRating)}>{run.results.riskRating}</Badge>
+                                    {typeof run.results.postureScore === 'number' && (
+                                      <span className="text-xs text-muted">Security posture {run.results.postureScore}/100</span>
+                                    )}
+                                  </div>
+                                  {run.results.executiveNarrative && (
+                                    <p className="mt-2 text-sm text-fg">{run.results.executiveNarrative}</p>
+                                  )}
+                                </div>
+                              )}
                               <p className="text-sm text-muted">{run.results.summary}</p>
                               <p className="text-xs text-muted">{run.results.testedParameters} parameter(s) reviewed · {run.results.requestsSent} bounded request(s)</p>
                               <p className="text-xs text-muted">{run.results.scopeNote}</p>
@@ -356,6 +381,9 @@ export default function DeepScanAccessPage() {
                                         <span className="text-[11px] text-muted">Confidence: {finding.confidence}</span>
                                       </div>
                                       <p className="mt-1 text-sm text-muted">{finding.description}</p>
+                                      {finding.attackerNarrative && (
+                                        <p className="mt-1 text-sm"><strong>What an attacker can do:</strong> {finding.attackerNarrative}</p>
+                                      )}
                                       <p className="mt-1 text-sm"><strong>Remediation:</strong> {finding.recommendation}</p>
                                       <details className="mt-1">
                                         <summary className="cursor-pointer text-xs text-muted">Evidence metadata</summary>

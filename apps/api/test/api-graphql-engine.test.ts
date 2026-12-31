@@ -1,4 +1,5 @@
 import { prisma } from '@paymentproof/database';
+import { sha256Hex } from '@paymentproof/security-utils';
 import { describe, expect, it } from 'vitest';
 import { deduplicateFindings, runAdvancedApiAndGraphqlAssessment } from '../src/modules/deep-scan-requests/api-graphql-engine';
 import { startDeepScanWorker } from '../src/modules/deep-scan-requests/worker';
@@ -152,7 +153,7 @@ describe('advanced automated REST API & GraphQL security engine', () => {
       const queued = await call(admin, 'post', `/api/v1/deep-scan-requests/admin/${reqRecord.id}/start-orchestration`, {}).expect(202);
       const stop = startDeepScanWorker();
       try {
-        let finished: { status: string; results?: { moduleStatuses?: Array<{ module: string; status: string }> } } | undefined;
+        let finished: { status: string; results?: { moduleStatuses?: Array<{ module: string; status: string }>; apiGraphqlAssessment?: { inventory?: Array<{ endpoint: string }> } } } | undefined;
         const deadline = Date.now() + 15_000;
         while (Date.now() < deadline) {
           const runs = await call(admin, 'get', `/api/v1/deep-scan-requests/${reqRecord.id}/runs`).expect(200);
@@ -165,16 +166,23 @@ describe('advanced automated REST API & GraphQL security engine', () => {
         }
         expect(finished?.status).toBe('COMPLETED');
         expect(finished?.results?.moduleStatuses?.find((m) => m.module === 'API_GRAPHQL_DISCOVERY_AND_AUDIT')?.status).toBe('COMPLETED');
+        // The discovered inventory that the PDF report draws its "REST & API
+        // Inventory" section from; checked here at the JSON level, since the
+        // PDF itself is now a real compressed document (see pdf-report.ts) and
+        // its exact section content is covered directly in pdf-report.test.ts.
+        expect(finished?.results?.apiGraphqlAssessment?.inventory?.some((ep) => ep.endpoint.includes('/api/orders'))).toBe(true);
 
         // Multi-tenant isolation: Org B cannot read Org A's run or PDF.
         await call(otherTenant, 'get', `/api/v1/deep-scan-requests/${reqRecord.id}/runs`).expect(404);
         await call(otherTenant, 'get', `/api/v1/deep-scan-requests/runs/${queued.body.run.id}/report.pdf`).expect(404);
 
+        // Confirm the PDF route itself serves a valid, correctly-hashed document for this run.
         const pdfRes = await call(admin, 'get', `/api/v1/deep-scan-requests/runs/${queued.body.run.id}/report.pdf`).expect(200);
-        const pdfText = Buffer.isBuffer(pdfRes.body) ? pdfRes.body.toString('utf8') : String(pdfRes.text ?? '');
-        expect(pdfText).toContain('ADVANCED API & GRAPHQL SECURITY ASSESSMENT');
-        expect(pdfText).toContain('REST & API Inventory');
-        expect(pdfText).toContain('/api/orders');
+        expect(pdfRes.headers['content-type']).toContain('application/pdf');
+        const pdfBytes: Buffer = Buffer.isBuffer(pdfRes.body) ? pdfRes.body : Buffer.from(String(pdfRes.text ?? ''), 'binary');
+        expect(pdfBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+        expect(pdfBytes.length).toBeGreaterThan(2_000);
+        expect(pdfRes.headers['x-report-sha256']).toBe(sha256Hex(pdfBytes));
       } finally {
         await stop();
       }

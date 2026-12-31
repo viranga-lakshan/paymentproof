@@ -301,3 +301,133 @@ export async function runReadOnlyApiAuthorizationChecks(input: {
     findings,
   };
 }
+
+const SENSITIVE_ENDPOINT_RE =
+  /\/(orders?|invoices?|payments?|billing|cards?|accounts?|customers?|users?|me|profile|addresses?|subscriptions?|transactions?|wallets?|refunds?|admin|exports?|reports?)\b/i;
+
+export interface TokenCapabilityEntry {
+  path: string;
+  withTokenStatus: number;
+  withTokenReachable: boolean;
+  withoutTokenStatus: number;
+  withoutTokenReachable: boolean;
+  sensitive: boolean;
+  bytes: number;
+}
+
+/**
+ * Token/API capability enumeration — "what can a hacker actually do with this
+ * token". Sweeps the discovered, in-scope, read-only endpoint set twice (with
+ * and without the supplied token) and builds an evidence-backed reachability
+ * map. Flags endpoints reachable WITHOUT any token (broken authentication) and
+ * summarizes the breadth of sensitive data the token can read. Strictly
+ * read-only: every request is a guard-gated GET; credentials are never stored.
+ */
+export async function enumerateTokenCapabilities(input: {
+  baseUrl: string;
+  approvedScope: string[];
+  discoveredEndpoints: string[];
+  authConfig: ApiAuthzStoredConfig;
+  maxEndpoints?: number;
+}) {
+  const base = new URL(input.baseUrl);
+  const policy: NetworkPolicy = { allowedHostPatterns: input.approvedScope, allowPrivateNetworks: isLabHostAllowed(base.hostname) };
+  const headers = buildAuthHeadersForIdentity(input.authConfig, 'A');
+  const maxEndpoints = Math.max(1, Math.min(25, input.maxEndpoints ?? 15));
+
+  // Only guard-allowed, in-scope, unique endpoints — bounded.
+  const candidates: URL[] = [];
+  const seen = new Set<string>();
+  for (const raw of input.discoveredEndpoints) {
+    if (candidates.length >= maxEndpoints) break;
+    let url: URL;
+    try {
+      url = resolveApprovedApiUrl(base, raw, input.approvedScope);
+    } catch {
+      continue;
+    }
+    const key = url.pathname;
+    if (seen.has(key)) continue;
+    try {
+      assertSafeProductionRequest(url.pathname + url.search, 'GET', { purpose: 'authenticated_read_only_resource' });
+    } catch {
+      continue;
+    }
+    seen.add(key);
+    candidates.push(url);
+  }
+
+  const capabilities: TokenCapabilityEntry[] = [];
+  let requestsSent = 0;
+  for (const url of candidates) {
+    let withToken: ApiProbe | null = null;
+    let withoutToken: ApiProbe | null = null;
+    try {
+      withToken = await get(url, policy, headers);
+      requestsSent += 1;
+    } catch {
+      withToken = null;
+    }
+    try {
+      withoutToken = await get(url, policy);
+      requestsSent += 1;
+    } catch {
+      withoutToken = null;
+    }
+    const withTokenReachable = Boolean(withToken && withToken.status >= 200 && withToken.status < 300 && withToken.isJson && !withToken.isEmptyJson);
+    const withoutTokenReachable = Boolean(withoutToken && withoutToken.status >= 200 && withoutToken.status < 300 && withoutToken.isJson && !withoutToken.isEmptyJson);
+    capabilities.push({
+      path: redactedPath(url.pathname + url.search),
+      withTokenStatus: withToken?.status ?? 0,
+      withTokenReachable,
+      withoutTokenStatus: withoutToken?.status ?? 0,
+      withoutTokenReachable,
+      sensitive: SENSITIVE_ENDPOINT_RE.test(url.pathname),
+      bytes: withToken?.bytes ?? 0,
+    });
+  }
+
+  const reachableWithToken = capabilities.filter((c) => c.withTokenReachable);
+  const sensitiveReachable = reachableWithToken.filter((c) => c.sensitive);
+  // Endpoints reachable WITHOUT a token = broken authentication (anyone can read).
+  const unauthenticatedReachable = capabilities.filter((c) => c.withoutTokenReachable && c.sensitive);
+
+  const findings = [];
+  for (const entry of unauthenticatedReachable) {
+    findings.push({
+      code: 'API_UNAUTHENTICATED_SENSITIVE_ENDPOINT',
+      title: 'Sensitive API endpoint reachable without authentication',
+      severity: 'HIGH',
+      confidence: 'HIGH',
+      classification: 'CONFIRMED',
+      endpoint: entry.path,
+      method: 'GET',
+      description: `The sensitive endpoint ${entry.path} returned a non-empty JSON success response (HTTP ${entry.withoutTokenStatus}) with NO Authorization header. Any unauthenticated attacker can read this data.`,
+      recommendation: 'Require authentication and per-object authorization on this endpoint; default-deny and allow-list only genuinely public routes.',
+      evidence: { path: entry.path, unauthenticatedStatus: entry.withoutTokenStatus, responseBytes: entry.bytes },
+    });
+  }
+  if (sensitiveReachable.length > 0) {
+    findings.push({
+      code: 'API_TOKEN_BROAD_SENSITIVE_READ',
+      title: 'Supplied token can read a broad set of sensitive endpoints',
+      severity: sensitiveReachable.length >= 5 ? 'MEDIUM' : 'LOW',
+      confidence: 'HIGH',
+      classification: 'INFORMATIONAL',
+      endpoint: sensitiveReachable[0]!.path,
+      method: 'GET',
+      description: `With the supplied token, ${sensitiveReachable.length} sensitive endpoint(s) returned non-empty data: ${sensitiveReachable.slice(0, 8).map((c) => c.path).join(', ')}. This is the data an attacker gains if this token is stolen (e.g. via XSS, a leaked log, or a phished session).`,
+      recommendation: 'Scope tokens to least privilege, shorten token lifetime, bind tokens to narrow audiences/scopes, and monitor for anomalous breadth of access.',
+      evidence: { reachableSensitiveCount: sensitiveReachable.length, sampleEndpoints: sensitiveReachable.slice(0, 10).map((c) => c.path) },
+    });
+  }
+
+  return {
+    module: 'api_token_capability',
+    summary: `Token capability enumeration: ${reachableWithToken.length}/${capabilities.length} endpoint(s) reachable with the token (${sensitiveReachable.length} sensitive), ${unauthenticatedReachable.length} sensitive endpoint(s) reachable with NO token.`,
+    scopeNote: `Read-only GET sweep of ${capabilities.length} approved-scope endpoint(s), each probed with and without the token. Response bodies and credentials were not stored.`,
+    requestsSent,
+    capabilities,
+    findings,
+  };
+}

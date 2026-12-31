@@ -1,0 +1,486 @@
+/**
+ * Professional report model: turns raw assessment findings into the structured,
+ * pentest-grade metadata a developer-facing report needs — an attacker narrative
+ * ("what a hacker can actually do"), concrete reproduction steps, developer
+ * remediation, CWE/OWASP references, and a CVSS vector — plus an executive
+ * summary and overall risk rating.
+ *
+ * It is deterministic and dependency-free. The optional SLM narrative layer
+ * (see report-narrative.ts) sits on top of this and always falls back here.
+ */
+
+export type ReportSeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFORMATIONAL';
+export type ReportClassification = 'CONFIRMED' | 'POTENTIAL' | 'INFORMATIONAL' | 'NOT_TESTED' | 'ERROR';
+
+export interface FindingKnowledge {
+  cwe?: string;
+  owasp?: string;
+  /** Representative CVSS 3.1 base vector for the worst-case of this class. */
+  cvssVector?: string;
+  /** Plain-language "what an attacker can do with this" — the hacker's-eye view. */
+  attackerNarrative: string;
+  /** Developer-facing fix guidance (augments the finding's own recommendation). */
+  developerRemediation: string;
+}
+
+/**
+ * Exact-code knowledge base for the highest-value finding classes (payment,
+ * authorization/IDOR, injection). Codes not listed fall back to KB_BY_PREFIX.
+ */
+const FINDING_KB: Record<string, FindingKnowledge> = {
+  // ─────────── Payment & price integrity ───────────
+  PAYMENT_CLIENT_SUBMITTED_PRICE_FIELD: {
+    cwe: 'CWE-602: Client-Side Enforcement of Server-Side Security',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'An attacker who sees the checkout/cart request carries a client-controlled price or amount field can replay that request with a lower (or zero) value. If the server trusts it instead of recomputing from its own catalog, the attacker buys goods for a price they choose — or for nothing.',
+    developerRemediation:
+      'Never accept price, amount, discount or total from the client. Recompute every monetary value server-side from authoritative catalog/promotion records at order time, and reject requests that carry client-supplied amounts.',
+  },
+  PAYMENT_CART_SUBTOTAL_MISMATCH: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The cart total does not equal the sum of its line items. An attacker can exploit the same weak server-side arithmetic to assemble a cart that charges far less than the goods are worth, or stack quantities/discounts the server fails to reconcile.',
+    developerRemediation:
+      'Recompute subtotal, discounts, tax and grand total on the server for every cart mutation and before charging. Treat any client-submitted total as display-only and validate it against the server figure.',
+  },
+  PAYMENT_ACTIVE_QUANTITY_TAMPERING_ACCEPTED: {
+    cwe: 'CWE-20: Improper Input Validation',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'An authorized active probe resent a real cart request with quantity set to a negative/invalid value, and the server accepted and reflected it. An attacker can exploit this to receive refunds/credits on checkout, invert totals, or bypass stock and pricing logic that assumes quantity is positive.',
+    developerRemediation:
+      'Validate quantity server-side as a positive integer within a sane bound on every cart mutation, independent of any client-submitted value, and reject the request outright if it fails validation.',
+  },
+  PAYMENT_ACTIVE_QUANTITY_TAMPERING_REJECTED: {
+    cwe: 'CWE-20: Improper Input Validation',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'An authorized active probe resent a cart request with an invalid quantity; the server did not accept or reflect the tampered value in this probe, which is the expected, secure behavior.',
+    developerRemediation:
+      'No action required from this probe alone; continue to validate quantity server-side on every code path that accepts it.',
+  },
+  PAYMENT_ACTIVE_PRICE_TAMPERING_ACCEPTED: {
+    cwe: 'CWE-602: Client-Side Enforcement of Server-Side Security',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'An authorized active probe resent a real cart request with its unit price field lowered to a near-zero value, and the server accepted and reflected it. An attacker can buy goods for a price they choose.',
+    developerRemediation:
+      'Never accept unit price from the client. Recompute every monetary value server-side from authoritative catalog records on every cart mutation, and reject requests carrying a client-supplied price.',
+  },
+  PAYMENT_ACTIVE_PRICE_TAMPERING_REJECTED: {
+    cwe: 'CWE-602: Client-Side Enforcement of Server-Side Security',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'An authorized active probe resent a cart request with a tampered unit price; the server did not accept or reflect the tampered value in this probe, which is the expected, secure behavior.',
+    developerRemediation:
+      'No action required from this probe alone; continue to recompute price server-side on every code path that accepts it.',
+  },
+  PAYMENT_ACTIVE_DISCOUNT_TAMPERING_ACCEPTED: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'An authorized active probe resent a real cart request with its discount amount inflated far beyond any legitimate coupon value, and the server accepted and reflected it. An attacker can forge arbitrary discounts to drive the payable total to near zero.',
+    developerRemediation:
+      'Validate and apply every discount server-side against authoritative promotion records with sane bounds, and reject a cart mutation whose discount exceeds what a valid coupon/promotion allows.',
+  },
+  PAYMENT_ACTIVE_DISCOUNT_TAMPERING_REJECTED: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'An authorized active probe resent a cart request with an inflated discount amount; the server did not accept or reflect the tampered value in this probe, which is the expected, secure behavior.',
+    developerRemediation:
+      'No action required from this probe alone; continue to validate discount amounts server-side on every code path that accepts them.',
+  },
+  PAYMENT_CART_DISCOUNT_CALCULATION_MISMATCH: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'Discount arithmetic does not reconcile with the stated total, suggesting discounts are applied client-side or unchecked. An attacker may stack coupons or forge discount amounts to drive the payable total down.',
+    developerRemediation:
+      'Validate and apply every discount/coupon server-side against authoritative promotion rules, enforce stacking/eligibility limits, and recompute the final total server-side.',
+  },
+  PAYMENT_CART_INVALID_QUANTITY_ACCEPTED: {
+    cwe: 'CWE-20: Improper Input Validation',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:L/A:N',
+    attackerNarrative:
+      'A non-positive or non-integer quantity was accepted. Negative quantities can produce negative line totals (a credit to the attacker) or break inventory/refund accounting.',
+    developerRemediation:
+      'Reject non-positive and non-integer quantities server-side before pricing. Clamp quantities to stock and per-order limits.',
+  },
+  PAYMENT_CART_CURRENCY_INCONSISTENCY: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'Multiple currencies appear in one cart. An attacker may get items priced in a weak currency but charged as if a strong one (or vice versa), exploiting mixed-currency handling.',
+    developerRemediation:
+      'Pin a single currency per cart/order server-side and reject or convert line items with a different currency using an authoritative rate at order time.',
+  },
+  PAYMENT_ORDER_STATUS_INCONSISTENCY: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'An order is marked paid/fulfilled while its payment is unpaid, failed, or for a different amount. If this reflects the real state machine, an attacker can get orders fulfilled without a settled payment of the correct amount.',
+    developerRemediation:
+      'Make order state transitions atomic and server-verified: an order may only become PAID/CONFIRMED/FULFILLED after the payment provider confirms a settled payment of the exact order amount and currency.',
+  },
+  PAYMENT_CLIENT_SIDE_PRICE_INDICATOR: {
+    cwe: 'CWE-602: Client-Side Enforcement of Server-Side Security',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'Frontend code references price/discount fields, hinting pricing logic may live client-side. If the server trusts those values, an attacker can tamper with them to change what they pay.',
+    developerRemediation:
+      'Confirm all pricing is computed and enforced server-side; the client reference alone is not proof, but verify the checkout API ignores client-supplied unit prices and totals.',
+  },
+  PAYMENT_CLIENT_STATUS_INDICATOR: {
+    cwe: 'CWE-807: Reliance on Untrusted Inputs in a Security Decision',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'Frontend code references an explicit payment/order "paid" status. If the backend trusts a client-sent status flag, an attacker can mark an unpaid order as paid.',
+    developerRemediation:
+      'Derive payment status only from server-to-server provider verification or a signed webhook; never from a client-submitted status field.',
+  },
+  PAYMENT_WEBHOOK_OR_REFUND_ROUTE_DISCOVERED: {
+    cwe: 'CWE-345: Insufficient Verification of Data Authenticity',
+    owasp: 'OWASP API8:2023 Security Misconfiguration',
+    attackerNarrative:
+      'A webhook or refund route is exposed. If it does not verify provider signatures and replay protection, an attacker could forge a "payment succeeded" event or trigger unauthorized refunds.',
+    developerRemediation:
+      'Verify provider webhook signatures against the raw request body, enforce timestamp/event-ID replay protection, and restrict refund endpoints to authorized roles.',
+  },
+  PAYMENT_IDEMPOTENCY_FIELD_OBSERVED: {
+    cwe: 'CWE-837: Improper Enforcement of a Single, Unique Action',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'Idempotency/event-ID fields are present on payment traffic. If the server does not enforce them, a replayed webhook or payment event could double-fulfil or double-credit an order.',
+    developerRemediation:
+      'Persist and check idempotency keys/event IDs server-side and reject duplicates before processing any payment event.',
+  },
+  PAYMENT_ROUTING_DETECTED_PROVIDER_UNCONFIRMED: {
+    owasp: 'OWASP API9:2023 Improper Inventory Management',
+    attackerNarrative:
+      'A payment routing/checkout endpoint exists but the provider SDK was not observed; the payment integration surface should be reviewed for amount/signature validation.',
+    developerRemediation:
+      'Review server-side payment routing and provider amount/signature validation in staging or source.',
+  },
+
+  // ─────────── Authorization / IDOR / API ───────────
+  API_CROSS_TENANT_OBJECT_ACCESS: {
+    cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key',
+    owasp: 'OWASP API1:2023 Broken Object Level Authorization',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      "One authorized account could read another tenant's object by changing an ID/reference. An attacker with any account can enumerate IDs and harvest other customers' orders, invoices or personal data.",
+    developerRemediation:
+      'Enforce object-level authorization on every request: check the authenticated principal owns (or is granted) the requested object server-side, not just that they are logged in.',
+  },
+  API_UNAUTHENTICATED_SENSITIVE_ENDPOINT: {
+    cwe: 'CWE-306: Missing Authentication for Critical Function',
+    owasp: 'OWASP API2:2023 Broken Authentication',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      'A sensitive endpoint returned data without authentication. Anyone on the internet can read it directly — no account needed.',
+    developerRemediation:
+      'Require authentication and authorization on every non-public endpoint; default-deny and allow-list public routes explicitly.',
+  },
+  API_TOKEN_BROAD_SENSITIVE_READ: {
+    cwe: 'CWE-269: Improper Privilege Management',
+    owasp: 'OWASP API3:2023 Broken Object Property Level Authorization',
+    attackerNarrative:
+      'If this token is stolen (via XSS, a leaked log, or a phished session) the attacker immediately inherits read access to every sensitive endpoint listed — orders, invoices, accounts, payment data. The breadth of what one token unlocks is the blast radius of a single token compromise.',
+    developerRemediation:
+      'Scope tokens to least privilege, shorten token lifetime, bind tokens to narrow audiences/scopes, and alert on anomalous breadth of access per token.',
+  },
+  API_PERMISSIVE_CORS_CREDENTIALS: {
+    cwe: 'CWE-942: Permissive Cross-domain Policy with Untrusted Domains',
+    owasp: 'OWASP API8:2023 Security Misconfiguration',
+    attackerNarrative:
+      'CORS reflects arbitrary origins while allowing credentials. A malicious site a victim visits can make authenticated requests to this API and read the responses using the victim’s session.',
+    developerRemediation:
+      'Allow-list exact trusted origins; never reflect the Origin header while Access-Control-Allow-Credentials is true.',
+  },
+
+  // ─────────── Injection ───────────
+  SQLI_ERROR_DISCLOSURE: {
+    cwe: 'CWE-89: SQL Injection',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A crafted parameter produced a database error, indicating the input reaches SQL unsafely. An attacker can likely extract or modify the entire database and, on many stacks, run commands.',
+    developerRemediation:
+      'Use parameterized queries / prepared statements everywhere; never concatenate user input into SQL. Add least-privilege DB accounts and suppress raw error output.',
+  },
+  SQLI_BOOLEAN_DIFFERENTIAL: {
+    cwe: 'CWE-89: SQL Injection',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'The response changed between a true and false SQL condition, a strong blind-SQL-injection signal. An attacker can extract data byte-by-byte even with no visible errors.',
+    developerRemediation:
+      'Use parameterized queries; validate/whitelist input types; apply least-privilege DB accounts.',
+  },
+  SQLI_TIME_DIFFERENTIAL: {
+    cwe: 'CWE-89: SQL Injection',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A time-based payload measurably delayed the response, indicating injectable SQL. An attacker can extract data via timing even with no error or content difference.',
+    developerRemediation: 'Use parameterized queries and least-privilege DB accounts; do not build SQL from user input.',
+  },
+  XSS_RAW_HTML_REFLECTION: {
+    cwe: 'CWE-79: Cross-site Scripting',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:L/A:N',
+    attackerNarrative:
+      'Input was reflected into HTML without encoding. An attacker can craft a link that runs script in a victim’s browser to steal sessions, tokens, or perform actions as the victim.',
+    developerRemediation:
+      'Context-encode all output, use a strict CSP, and prefer framework auto-escaping; validate/sanitize on input as defense in depth.',
+  },
+  SSRF_CALLBACK_CONFIRMED: {
+    cwe: 'CWE-918: Server-Side Request Forgery',
+    owasp: 'OWASP A10:2021 Server-Side Request Forgery',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:L/A:L',
+    attackerNarrative:
+      'The server fetched an attacker-controlled URL (confirmed via out-of-band callback). An attacker can reach internal services and cloud metadata endpoints to steal credentials and pivot inside the network.',
+    developerRemediation:
+      'Validate and allow-list outbound destinations, block private/link-local/metadata ranges, and re-validate on every redirect hop.',
+  },
+  DOM_XSS_SINK_CONFIRMED: {
+    cwe: 'CWE-79: Cross-site Scripting (DOM-based)',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:L/A:N',
+    attackerNarrative:
+      'Data from the page URL flows unescaped into a dangerous DOM sink (innerHTML/document.write/eval). An attacker sends a victim a crafted link whose fragment/query carries a script payload; when the victim opens it, the script runs in their session — stealing tokens or acting as them.',
+    developerRemediation:
+      'Never pass URL-derived data to innerHTML/outerHTML/document.write/insertAdjacentHTML/eval. Use textContent/setAttribute, context-encode output, and deploy a strict CSP without unsafe-inline/unsafe-eval.',
+  },
+  BROWSER_SENSITIVE_STORAGE_KEYS: {
+    cwe: 'CWE-922: Insecure Storage of Sensitive Information',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    attackerNarrative:
+      'Session/token-like keys are stored in Web Storage. If any XSS exists, scripts can read these tokens directly and hijack sessions.',
+    developerRemediation:
+      'Store session credentials in HttpOnly, Secure, SameSite cookies rather than localStorage/sessionStorage.',
+  },
+};
+
+/** Prefix fallbacks so every finding class still gets professional framing. */
+const KB_BY_PREFIX: Array<{ prefix: string; kb: FindingKnowledge }> = [
+  { prefix: 'PP-', kb: {
+    cwe: 'CWE-840: Business Logic Errors',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'A payment/order-logic flaw was reproduced against the mock merchant lab. The same class of flaw in the real backend would let an attacker get an order marked paid, fulfilled, or reconciled without a correct settled payment.',
+    developerRemediation:
+      'Verify payment state server-to-server with the provider, make order transitions atomic and amount-bound, verify webhook signatures, and enforce idempotency.',
+  } },
+  { prefix: 'PAYMENT_', kb: {
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative: 'A payment/pricing weakness was observed that could let an attacker influence what they are charged or whether an order is honored.',
+    developerRemediation: 'Enforce all pricing and payment-state decisions server-side against authoritative records and verified provider signals.',
+  } },
+  { prefix: 'API_', kb: {
+    owasp: 'OWASP API8:2023 Security Misconfiguration',
+    attackerNarrative: 'An API weakness was observed that may let an attacker reach data or functionality beyond their authorization.',
+    developerRemediation: 'Enforce authentication and per-object authorization on every endpoint and minimize exposed data and versions.',
+  } },
+  { prefix: 'GRAPHQL_', kb: {
+    cwe: 'CWE-200: Exposure of Sensitive Information',
+    owasp: 'OWASP API8:2023 Security Misconfiguration',
+    attackerNarrative: 'GraphQL introspection/suggestions/batching expose the schema and ease attacks, helping an attacker map and abuse hidden operations.',
+    developerRemediation: 'Disable introspection and field suggestions in production, cap query depth/complexity, and disable query batching unless required.',
+  } },
+  { prefix: 'DB_', kb: {
+    cwe: 'CWE-250: Execution with Unnecessary Privileges',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    attackerNarrative: 'A database configuration weakness means a compromised app or injection flaw would have more power than it should (e.g. superuser, no row-level security, plaintext transport).',
+    developerRemediation: 'Apply least-privilege DB roles, enable TLS and row-level security, and use strong password encryption.',
+  } },
+  { prefix: 'CSP_', kb: {
+    cwe: 'CWE-1021: Improper Restriction of Rendered UI Layers',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    attackerNarrative: 'A weak or missing Content-Security-Policy makes cross-site scripting far easier to exploit if any injection point exists.',
+    developerRemediation: 'Deploy a strict CSP (no unsafe-inline/unsafe-eval), use nonces/hashes for scripts, and tighten frame-ancestors.',
+  } },
+  { prefix: 'COOKIE_', kb: {
+    cwe: 'CWE-1004: Sensitive Cookie Without HttpOnly Flag',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    attackerNarrative: 'A session/sensitive cookie is missing protective flags, making it easier to steal (via XSS) or send over insecure channels.',
+    developerRemediation: 'Set HttpOnly, Secure and an appropriate SameSite on all session cookies.',
+  } },
+  { prefix: 'MISSING_', kb: {
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    attackerNarrative: 'A protective security header is missing, weakening the browser-side defenses that mitigate clickjacking, MIME sniffing, or transport downgrade.',
+    developerRemediation: 'Add the missing security header with a secure value across all responses.',
+  } },
+];
+
+const GENERIC_KB: FindingKnowledge = {
+  attackerNarrative: 'This observation weakens the target’s security posture and should be reviewed by a developer.',
+  developerRemediation: 'Review the affected component and apply the recommended fix below.',
+};
+
+export function knowledgeForCode(code: string): FindingKnowledge {
+  if (FINDING_KB[code]) return FINDING_KB[code];
+  const prefixed = KB_BY_PREFIX.find((entry) => code.startsWith(entry.prefix));
+  return prefixed ? prefixed.kb : GENERIC_KB;
+}
+
+export interface EnrichedFinding {
+  code: string;
+  title: string;
+  severity: ReportSeverity;
+  confidence: string;
+  classification: ReportClassification;
+  endpoint?: string;
+  method?: string;
+  description: string;
+  attackerNarrative: string;
+  reproductionSteps: string[];
+  developerRemediation: string;
+  cwe?: string;
+  owasp?: string;
+  cvssVector?: string;
+  evidence?: Record<string, unknown>;
+  evidenceRecord?: Record<string, unknown> | null;
+  occurrenceCount: number;
+}
+
+function normalizeReproduction(finding: Record<string, unknown>, evRec: Record<string, unknown> | null): string[] {
+  const raw =
+    (evRec && typeof evRec.reproductionSteps === 'string' && evRec.reproductionSteps) ||
+    (typeof finding.reproduction === 'string' && finding.reproduction) ||
+    '';
+  if (!raw) {
+    const ep = typeof finding.endpoint === 'string' ? `${String(finding.method ?? 'GET')} ${finding.endpoint}` : 'the affected component';
+    return [`Re-run the authorized assessment against ${ep} and observe the finding evidence below.`];
+  }
+  // Split numbered or sentence-style guidance into discrete steps.
+  return raw
+    .split(/\s*(?:\d+\.\s+|\n|\.\s+(?=[A-Z]))/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+    .slice(0, 6);
+}
+
+/** Normalizes a raw deep-scan finding object into the professional report shape. */
+export function enrichFinding(finding: Record<string, unknown>): EnrichedFinding {
+  const code = String(finding.code ?? 'UNKNOWN');
+  const kb = knowledgeForCode(code);
+  const evRec = finding.evidenceRecord && typeof finding.evidenceRecord === 'object'
+    ? (finding.evidenceRecord as Record<string, unknown>)
+    : null;
+  const severity = String(finding.severity ?? 'INFORMATIONAL').toUpperCase() as ReportSeverity;
+  const classification = String(finding.classification ?? (severity === 'INFORMATIONAL' ? 'INFORMATIONAL' : 'POTENTIAL')).toUpperCase() as ReportClassification;
+  return {
+    code,
+    title: String(finding.title ?? code),
+    severity,
+    confidence: String(finding.confidence ?? 'MEDIUM').toUpperCase(),
+    classification,
+    endpoint: typeof finding.endpoint === 'string' ? finding.endpoint : undefined,
+    method: typeof finding.method === 'string' ? finding.method : undefined,
+    description: String(finding.description ?? ''),
+    attackerNarrative: (typeof finding.attackerNarrative === 'string' && finding.attackerNarrative) || kb.attackerNarrative,
+    reproductionSteps: normalizeReproduction(finding, evRec),
+    developerRemediation: String(finding.recommendation ?? kb.developerRemediation),
+    cwe: kb.cwe,
+    owasp: kb.owasp,
+    cvssVector: kb.cvssVector,
+    evidence: finding.evidence && typeof finding.evidence === 'object' ? (finding.evidence as Record<string, unknown>) : undefined,
+    evidenceRecord: evRec,
+    occurrenceCount: Number(finding.occurrenceCount ?? 1),
+  };
+}
+
+const SEVERITY_ORDER: Record<ReportSeverity, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFORMATIONAL: 4 };
+const SEVERITY_RISK_WEIGHT: Record<ReportSeverity, number> = { CRITICAL: 40, HIGH: 20, MEDIUM: 8, LOW: 3, INFORMATIONAL: 0 };
+
+export type RiskRating = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'MINIMAL';
+
+export interface ReportSummary {
+  riskRating: RiskRating;
+  postureScore: number; // 0 (worst) – 100 (best)
+  counts: { confirmed: number; potential: number; informational: number; bySeverity: Record<ReportSeverity, number> };
+  executiveSummary: string;
+  topRisks: string[];
+}
+
+/** Confirmed findings weigh full; potential weighs half; informational contributes nothing to risk. */
+function riskContribution(f: EnrichedFinding): number {
+  const base = SEVERITY_RISK_WEIGHT[f.severity] ?? 0;
+  if (f.classification === 'CONFIRMED') return base;
+  if (f.classification === 'POTENTIAL') return base * 0.5;
+  return 0;
+}
+
+export function buildReportSummary(enriched: EnrichedFinding[], context: { host: string; environment?: string }): ReportSummary {
+  const bySeverity: Record<ReportSeverity, number> = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFORMATIONAL: 0 };
+  let confirmed = 0;
+  let potential = 0;
+  let informational = 0;
+  for (const f of enriched) {
+    bySeverity[f.severity] = (bySeverity[f.severity] ?? 0) + 1;
+    if (f.classification === 'CONFIRMED') confirmed += 1;
+    else if (f.classification === 'INFORMATIONAL' || f.severity === 'INFORMATIONAL') informational += 1;
+    else potential += 1;
+  }
+  const penalty = enriched.reduce((sum, f) => sum + riskContribution(f), 0);
+  const postureScore = Math.max(0, 100 - Math.min(100, Math.round(penalty)));
+
+  const confirmedCritHigh = enriched.filter((f) => f.classification === 'CONFIRMED' && (f.severity === 'CRITICAL' || f.severity === 'HIGH'));
+  const riskRating: RiskRating =
+    confirmedCritHigh.some((f) => f.severity === 'CRITICAL') || bySeverity.CRITICAL > 0 ? 'CRITICAL'
+    : confirmedCritHigh.length > 0 || bySeverity.HIGH > 0 ? 'HIGH'
+    : bySeverity.MEDIUM > 0 ? 'MEDIUM'
+    : bySeverity.LOW > 0 ? 'LOW'
+    : 'MINIMAL';
+
+  const topRisks = [...enriched]
+    .filter((f) => f.classification !== 'INFORMATIONAL' && f.severity !== 'INFORMATIONAL')
+    .sort((a, b) => {
+      const byClass = (a.classification === 'CONFIRMED' ? 0 : 1) - (b.classification === 'CONFIRMED' ? 0 : 1);
+      if (byClass !== 0) return byClass;
+      return SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
+    })
+    .slice(0, 5)
+    .map((f) => `[${f.severity}/${f.classification}] ${f.title}${f.endpoint ? ` (${f.endpoint})` : ''}`);
+
+  const envNote = context.environment ? ` (${context.environment})` : '';
+  const executiveSummary =
+    `This automated authorized assessment of ${context.host}${envNote} identified ` +
+    `${confirmed} confirmed, ${potential} potential, and ${informational} informational finding(s). ` +
+    `The overall residual risk rating is ${riskRating} and the security posture score is ${postureScore}/100. ` +
+    (confirmed > 0
+      ? 'Confirmed findings were directly reproduced during testing and should be remediated first. '
+      : 'No findings were confirmed by active exploitation; potential findings require developer/source confirmation. ') +
+    'Each finding below includes an attacker narrative, reproduction steps, sanitized evidence, and developer remediation.';
+
+  return {
+    riskRating,
+    postureScore,
+    counts: { confirmed, potential, informational, bySeverity },
+    executiveSummary,
+    topRisks,
+  };
+}
+
+/** Orders enriched findings for presentation: confirmed first, then by severity. */
+export function sortFindingsForReport(enriched: EnrichedFinding[]): EnrichedFinding[] {
+  return [...enriched].sort((a, b) => {
+    const aConfirmed = a.classification === 'CONFIRMED' ? 0 : 1;
+    const bConfirmed = b.classification === 'CONFIRMED' ? 0 : 1;
+    if (aConfirmed !== bConfirmed) return aConfirmed - bConfirmed;
+    return SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
+  });
+}

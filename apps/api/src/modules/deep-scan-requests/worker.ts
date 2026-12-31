@@ -9,14 +9,18 @@ import type { ScanModule } from '../../lib/scan-modules';
 import { runPublicScan } from '../public-scan/engine';
 import { deduplicateFindings, runAdvancedApiAndGraphqlAssessment, type AdvancedApiGraphqlResult } from './api-graphql-engine';
 import { isLikelyApiEndpoint, selectApiAuthzPaths } from './api-endpoint-selector';
-import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
+import { IMPLEMENTED_DEEP_SCAN_MODULES } from './module-tags';
+import { enumerateTokenCapabilities, runReadOnlyApiAuthorizationChecks, type TokenCapabilityEntry } from './api-authz-live';
 import { runAutomatedBrowserAssessment, type BrowserAssessmentResult } from './browser-engine';
 import { runDatabaseMetadataReview } from './database-metadata';
 import { runProductionPaymentSecurityAssessment, type PaymentSecurityAssessmentResult } from './payment-security-engine';
+import { buildReportSummary, enrichFinding } from './report-model';
+import { generateExecutiveNarrative } from './report-narrative';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
-import { decryptApiAuthzConfig, decryptDbMetadataConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
+import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
+import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
 type ModuleExecutionStatus = {
   module: string;
@@ -116,7 +120,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           request.status !== 'APPROVED' ||
           !request.expiresAt ||
           request.expiresAt <= new Date() ||
-          !request.approvedModules?.some((module) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(module))
+          !request.approvedModules?.some((module) => [...IMPLEMENTED_DEEP_SCAN_MODULES].includes(module))
         ) {
           throw new Error('The authorization approval is missing, expired, revoked, or does not include a supported verification module');
         }
@@ -132,6 +136,37 @@ export function startDeepScanWorker(): () => Promise<void> {
             decryptedApiConfig = null;
           }
         }
+        // Auto sign-in for SESSION_LOGIN sites: fetch a fresh token for each
+        // configured test account before using it anywhere in this scan, so a
+        // token manually pasted earlier never goes stale. Any site works here —
+        // the login shape is read from the admin-configured credentials, not
+        // assumed by this code.
+        if (decryptedApiConfig) {
+          try {
+            const shaped = await ensureLoginShape({ baseUrl: request.websiteUrl, approvedScope, authConfig: decryptedApiConfig });
+            if (shaped.changed) {
+              decryptedApiConfig = shaped.config;
+              await prisma.websiteSecurityConfig.update({
+                where: { requestId: job.requestId },
+                data: { apiAuthzConfigEnc: encryptApiAuthzConfig(job.requestId, shaped.config) },
+              });
+            }
+            const refreshed = await refreshSessionLoginCredentials({
+              baseUrl: request.websiteUrl,
+              approvedScope,
+              authConfig: decryptedApiConfig,
+            });
+            if (refreshed.changed) {
+              decryptedApiConfig = refreshed.config;
+              await prisma.websiteSecurityConfig.update({
+                where: { requestId: job.requestId },
+                data: { apiAuthzConfigEnc: encryptApiAuthzConfig(job.requestId, refreshed.config) },
+              });
+            }
+          } catch {
+            /* auto-login is best-effort; the scan proceeds with whatever token was already saved */
+          }
+        }
         const moduleStatuses: ModuleExecutionStatus[] = [];
         const summaries: string[] = [];
         const scopeNotes: string[] = [];
@@ -144,6 +179,7 @@ export function startDeepScanWorker(): () => Promise<void> {
         let apiGraphqlAssessment: Omit<AdvancedApiGraphqlResult, 'findings'> | undefined;
         let paymentAssessment: Omit<PaymentSecurityAssessmentResult, 'findings'> | undefined;
         let apiCheckTested: Array<{ check: string; path: string; status: number }> = [];
+        let tokenCapabilities: TokenCapabilityEntry[] = [];
         let apiCheckHasHtmlFallback = false;
         let apiClaimsMeta: { accountAExpired?: boolean; accountBExpired?: boolean; distinctIdentities?: boolean } = {};
         let testedParameters = 0;
@@ -181,6 +217,7 @@ export function startDeepScanWorker(): () => Promise<void> {
             authConfig: decryptedApiConfig,
             maxPages: 8,
             timeoutMs: 25_000,
+            domXssProbe: approvedModules.has('DOM_XSS_BROWSER'),
           });
           for (const ep of browserAssessment.discoveredApiEndpoints) {
             if (isLikelyApiEndpoint(ep)) discoveredApiSet.add(ep);
@@ -307,10 +344,20 @@ export function startDeepScanWorker(): () => Promise<void> {
           });
         }
 
-        // 1c. Production-Safe Authenticated Payment & E-commerce Security Assessment
+        // 1c. Payment & Price Integrity Assessment (production-safe payment/checkout
+        // security engine) — gated behind the approved modules list, same as every
+        // other optional check (SQL injection, XSS, SSRF, API security, DB metadata).
         await flushProgress('api_assessment', 'COMPLETED');
         await flushProgress('payment_assessment', 'RUNNING');
-        try {
+        if (!approvedModules.has('PAYMENT_PRICE_INTEGRITY')) {
+          moduleStatuses.push({
+            module: 'PAYMENT_SECURITY_PRODUCTION',
+            label: 'Payment & Price Integrity Assessment',
+            status: 'NOT_TESTED',
+            summary: 'Not enabled in approved scope (Payment & Price Integrity tag not selected).',
+            findingCount: 0,
+          });
+        } else try {
           const paymentPolicy = {
             allowedHostPatterns: approvedScope,
             allowPrivateNetworks: isLabHostAllowed(new URL(request.websiteUrl).hostname),
@@ -323,6 +370,11 @@ export function startDeepScanWorker(): () => Promise<void> {
             discoveredEndpoints: [...discoveredApiSet],
             browserProviders: browserAssessment?.paymentProvidersDetected,
             authConfig: decryptedApiConfig,
+            harEvidence: browserAssessment?.sanitizedHar,
+            // Active cart tampering only ever runs when BOTH this admin-set
+            // confirmation column is true AND the separate
+            // PAYMENT_ACTIVE_TAMPERING module tag was itself approved.
+            activeTamperingAuthorized: Boolean(securityConfig?.activeTamperingAuthorized) && approvedModules.has('PAYMENT_ACTIVE_TAMPERING'),
           });
           rawFindings.push(...paymentRes.findings);
           requestsSent += paymentRes.requestsSent;
@@ -332,16 +384,16 @@ export function startDeepScanWorker(): () => Promise<void> {
           paymentAssessment = paymentMeta;
           moduleStatuses.push({
             module: 'PAYMENT_SECURITY_PRODUCTION',
-            label: 'Production Payment & Checkout Security',
+            label: 'Payment & Price Integrity Assessment',
             status: paymentRes.circuitBreakerTripped ? 'ERROR' : 'COMPLETED',
             summary: paymentRes.summary,
             findingCount: paymentRes.findings.length,
           });
         } catch (err) {
-          const msg = err instanceof Error ? err.message.slice(0, 240) : 'Production payment assessment failed';
+          const msg = err instanceof Error ? err.message.slice(0, 240) : 'Payment & Price Integrity assessment failed';
           moduleStatuses.push({
             module: 'PAYMENT_SECURITY_PRODUCTION',
-            label: 'Production Payment & Checkout Security',
+            label: 'Payment & Price Integrity Assessment',
             status: 'ERROR',
             summary: msg,
             findingCount: 0,
@@ -435,7 +487,9 @@ export function startDeepScanWorker(): () => Promise<void> {
             });
           } else {
             try {
-              const apiCfg = decryptApiAuthzConfig(job.requestId, securityConfig.apiAuthzConfigEnc);
+              // Use the already-refreshed config (fresh SESSION_LOGIN token if
+              // any), not a stale re-read of the pre-refresh encrypted blob.
+              const apiCfg = decryptedApiConfig ?? decryptApiAuthzConfig(job.requestId, securityConfig.apiAuthzConfigEnc);
               const browserLivePaths = (browserAssessment?.sanitizedHar ?? [])
                 .filter((h) => !h.blockedByGuard && h.status && h.status >= 200 && h.status < 404 && h.url.startsWith('/'))
                 .map((h) => h.url.split('?')[0]!)
@@ -497,7 +551,27 @@ export function startDeepScanWorker(): () => Promise<void> {
                   accountBExpired: apiRes.claimsB?.expired,
                   distinctIdentities: apiRes.distinctIdentities,
                 };
-                moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length });
+
+                // Token/API capability enumeration: "what can a hacker do with this token".
+                // Read-only sweep of discovered endpoints with and without the token.
+                let capabilityFindingCount = 0;
+                if (discovered.length > 0 && approvedModules.has('TOKEN_API_CAPABILITY')) {
+                  try {
+                    const capRes = await enumerateTokenCapabilities({
+                      baseUrl: request.websiteUrl,
+                      approvedScope,
+                      discoveredEndpoints: discovered,
+                      authConfig: apiCfg,
+                    });
+                    rawFindings.push(...capRes.findings);
+                    summaries.push(capRes.summary);
+                    scopeNotes.push(capRes.scopeNote);
+                    requestsSent += capRes.requestsSent;
+                    capabilityFindingCount = capRes.findings.length;
+                    tokenCapabilities = capRes.capabilities;
+                  } catch { /* capability sweep is best-effort; authz result already recorded */ }
+                }
+                moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length + capabilityFindingCount });
               }
             } catch (err) {
               const msg = err instanceof Error ? err.message.slice(0, 240) : 'API authorization check failed';
@@ -557,6 +631,20 @@ export function startDeepScanWorker(): () => Promise<void> {
         await flushProgress('evidence_report', 'RUNNING');
 
         const findings = deduplicateFindings(rawFindings.map(classifyFinding));
+
+        // Executive narrative (optional SLM, deterministic fallback) for the report.
+        const enrichedForReport = findings.map(enrichFinding);
+        // Surface the per-finding attacker narrative inline (dashboard reads results.findings).
+        const findingsWithNarrative = findings.map((f, index) => ({ ...f, attackerNarrative: enrichedForReport[index]!.attackerNarrative }));
+        const reportSummary = buildReportSummary(enrichedForReport, { host: request.websiteHost, environment: paymentAssessment?.testEnvironment });
+        const executiveNarrative = await generateExecutiveNarrative({
+          host: request.websiteHost,
+          summary: reportSummary,
+          findings: enrichedForReport,
+          slmBaseUrl: config().SLM_BASE_URL,
+          slmModel: config().SLM_MODEL,
+        });
+
         let findingDelta: { new: string[]; persistent: string[]; resolved: string[] } | undefined;
         if (job.retestOfRunId) {
           const previousRuns = await prisma.$queryRawUnsafe<Array<{ results: unknown }>>(
@@ -699,6 +787,10 @@ export function startDeepScanWorker(): () => Promise<void> {
           discoveredApiEndpoints: [...discoveredApiSet].slice(0, 30),
           liveProgress,
           credentialVerification,
+          executiveNarrative,
+          riskRating: reportSummary.riskRating,
+          postureScore: reportSummary.postureScore,
+          ...(tokenCapabilities.length > 0 ? { tokenCapabilities: tokenCapabilities.slice(0, 25) } : {}),
           ...(browserAssessment ? {
             browserAssessment: {
               status: browserAssessment.status,
@@ -721,7 +813,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           ...(apiGraphqlAssessment ? { apiGraphqlAssessment } : {}),
           ...(paymentAssessment ? { paymentAssessment } : {}),
           moduleStatuses,
-          findings,
+          findings: findingsWithNarrative,
           ...(findingDelta ? { findingDelta } : {}),
         };
         const completed = await prisma.$executeRawUnsafe(

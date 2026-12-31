@@ -1,5 +1,6 @@
 import { prisma, type Prisma } from '@paymentproof/database';
 import { httpUrlSchema, z } from '@paymentproof/validation';
+import { IMPLEMENTED_DEEP_SCAN_MODULES } from './module-tags';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import ipaddr from 'ipaddr.js';
@@ -15,6 +16,9 @@ import { publicScanLimiter } from '../../middleware/rate-limit';
 import { PublicScanError, runPublicScan } from '../public-scan/engine';
 import { renderAssessmentPdf } from './pdf-report';
 import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
+import { applyLoginDiscovery, ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
+import { discoverLoginFlow } from './login-flow-discovery';
+import { isLabHostAllowed } from '../../lib/network';
 import { runDatabaseMetadataReview } from './database-metadata';
 import {
   decryptApiAuthzConfig,
@@ -26,7 +30,7 @@ import {
 } from './website-config';
 
 export const deepScanRequestsRouter = Router();
-const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA'] as const;
+const modules = ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'API_SECURITY', 'AUTHENTICATION', 'CONFIGURATION', 'TLS_HEADERS', 'WEBSITE_CRAWL', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'DATABASE_METADATA', 'PAYMENT_PRICE_INTEGRITY', 'TOKEN_API_CAPABILITY', 'DOM_XSS_BROWSER'] as const;
 const approvalSchema = z.object({
   documentsReceived: z.literal(true),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20),
@@ -169,7 +173,7 @@ deepScanRequestsRouter.post('/submit', publicScanLimiter, requireAuth(), require
   const requestedModules = ['PASSIVE_WEBSITE_SCAN'];
 
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
-    'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,FALSE) RETURNING *',
+    'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","updatedAt") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,FALSE,NOW()) RETURNING *',
     id, org.id, user.id, companyName, contactName, input.email,
     input.websiteUrl, websiteHost, JSON.stringify([websiteHost]), JSON.stringify(requestedModules),
   );
@@ -238,6 +242,9 @@ const adminCreateSchema = z.object({
   includeSsrfCallback: z.boolean().default(false),
   includeApiSecurity: z.boolean().default(false),
   includeDatabaseMetadata: z.boolean().default(false),
+  includePaymentPriceIntegrity: z.boolean().default(false),
+  includeTokenCapability: z.boolean().default(false),
+  includeDomXss: z.boolean().default(false),
   approveImmediately: z.boolean().default(false),
   reviewNotes: z.string().trim().min(5).max(4000).optional(),
   validityDays: z.number().int().min(1).max(30).default(7),
@@ -261,7 +268,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
   const companyName = input.companyName || websiteHost || organization.name;
   const contactName = input.contactName || input.contactEmail.split('@')[0]?.slice(0, 150) || 'Authorized Contact';
   const id = randomUUID();
-  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : [])];
+  const requestedModules = ['PASSIVE_WEBSITE_SCAN', ...(input.includeSqlInjection ? ['SQL_INJECTION_SAFE'] : []), ...(input.includeReflectedXss ? ['XSS_REFLECTION_SAFE'] : []), ...(input.includeSsrfCallback ? ['SSRF_CALLBACK_SAFE'] : []), ...(input.includeApiSecurity ? ['API_SECURITY'] : []), ...(input.includeDatabaseMetadata ? ['DATABASE_METADATA'] : []), ...(input.includePaymentPriceIntegrity ? ['PAYMENT_PRICE_INTEGRITY'] : []), ...(input.includeTokenCapability ? ['TOKEN_API_CAPABILITY'] : []), ...(input.includeDomXss ? ['DOM_XSS_BROWSER'] : [])];
   if (input.approveImmediately) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
@@ -285,6 +292,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
         ssrfCallbackEnabled: input.includeSsrfCallback,
         apiAuthzEnabled: input.includeApiSecurity,
         databaseMetadataEnabled: input.includeDatabaseMetadata,
+        paymentPriceIntegrityEnabled: input.includePaymentPriceIntegrity,
         updatedById: user.id,
       },
       update: {
@@ -294,6 +302,7 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
         ssrfCallbackEnabled: input.includeSsrfCallback,
         apiAuthzEnabled: input.includeApiSecurity,
         databaseMetadataEnabled: input.includeDatabaseMetadata,
+        paymentPriceIntegrityEnabled: input.includePaymentPriceIntegrity,
         updatedById: user.id,
       },
     });
@@ -302,11 +311,14 @@ deepScanRequestsRouter.post('/admin', requireAuth(), requirePlatformAdmin, requi
     return res.status(201).json({ request: rows[0] });
   }
   const rows = await prisma.$queryRawUnsafe<DeepScanRequestRow[]>(
-    'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11) RETURNING *',
+    'INSERT INTO "DeepScanRequest" ("id","organizationId","requestedById","companyName","contactName","contactEmail","websiteUrl","websiteHost","requestedScope","requestedModules","documentEmailSent","documentReference","updatedAt") VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,TRUE,$11,NOW()) RETURNING *',
     id, input.organizationId, user.id, companyName, contactName, input.contactEmail,
     input.websiteUrl, websiteHost, JSON.stringify([websiteHost]), JSON.stringify(requestedModules), input.documentReference ?? null,
   );
   await ensureWebsiteSecurityConfig(id, input.organizationId, [websiteHost]);
+  if (input.includePaymentPriceIntegrity) {
+    await prisma.websiteSecurityConfig.update({ where: { requestId: id }, data: { paymentPriceIntegrityEnabled: true } });
+  }
   await audit(req, { action: 'deepscan.admin_created', entityType: 'DeepScanRequest', entityId: id, organizationId: input.organizationId, metadata: { websiteHost, requestedModules, documentReference: input.documentReference ?? null } });
   res.status(201).json({ request: rows[0] });
 });
@@ -408,7 +420,7 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
   const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
     ? result.overallAssessmentStatus
     : run.status;
-  const report = renderAssessmentPdf({
+  const report = await renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
     requestId: run.requestId,
@@ -422,6 +434,7 @@ deepScanRequestsRouter.post('/runs/:runId/reports', requireAuth(), requireOrg, r
     paymentAssessment,
     browserAssessment,
     credentialVerification,
+    executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
     findings,
   });
   const snapshot = {
@@ -510,7 +523,7 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
   const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
     ? result.overallAssessmentStatus
     : run.status;
-  const report = renderAssessmentPdf({
+  const report = await renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
     requestId: run.requestId,
@@ -524,6 +537,7 @@ deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg,
     paymentAssessment,
     browserAssessment,
     credentialVerification,
+    executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
     findings,
   });
   res.setHeader('content-type', 'application/pdf');
@@ -752,7 +766,7 @@ deepScanRequestsRouter.post('/:id/run', publicScanLimiter, requireAuth(), requir
   if (request.status !== 'APPROVED' || !request.expiresAt || new Date(request.expiresAt) <= new Date()) {
     throw unprocessable('DEEP_SCAN_ACCESS_INACTIVE', 'This request is not approved or its access window has expired');
   }
-  if (!request.approvedModules?.some((module) => ['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(module))) {
+  if (!request.approvedModules?.some((module) => [...IMPLEMENTED_DEEP_SCAN_MODULES].includes(module))) {
     throw unprocessable('MODULE_NOT_APPROVED', 'No supported verification module was included in the approved modules');
   }
 
@@ -859,7 +873,8 @@ deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async 
         ...row,
         discoveredApiEndpoints,
         latestRun,
-        securityConfig: cfg ? serializeMaskedWebsiteConfig(cfg) : {
+        securityConfig: cfg ? { ...serializeMaskedWebsiteConfig(cfg), ...extraModuleFlags(row) } : {
+          ...extraModuleFlags(row),
           requestId: row.id,
           passiveScanId: null,
           sqlInjectionEnabled: Boolean(row.approvedModules?.includes('SQL_INJECTION_SAFE')),
@@ -867,6 +882,7 @@ deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async 
           ssrfCallbackEnabled: Boolean(row.approvedModules?.includes('SSRF_CALLBACK_SAFE')),
           apiAuthzEnabled: Boolean(row.approvedModules?.includes('API_SECURITY')),
           databaseMetadataEnabled: Boolean(row.approvedModules?.includes('DATABASE_METADATA')),
+          paymentPriceIntegrityEnabled: Boolean(row.approvedModules?.includes('PAYMENT_PRICE_INTEGRITY')),
           approvedScope: row.approvedScope ?? [row.websiteHost],
           dbConnectionTimeoutMs: 5000,
           ssrfCallbackServiceConfigured: Boolean(config().SSRF_CALLBACK_BASE_URL),
@@ -887,12 +903,33 @@ deepScanRequestsRouter.get('/admin', requireAuth(), requirePlatformAdmin, async 
   });
 });
 
+/** Tags that have no WebsiteSecurityConfig column; their state lives in the request's module lists. */
+function extraModuleFlags(row: { approvedModules?: unknown; requestedModules?: unknown }) {
+  const approved = Array.isArray(row.approvedModules) ? (row.approvedModules as unknown[]) : [];
+  const requested = Array.isArray(row.requestedModules) ? (row.requestedModules as unknown[]) : [];
+  const active = approved.length > 0 ? approved : requested;
+  return {
+    tokenCapabilityEnabled: active.includes('TOKEN_API_CAPABILITY'),
+    domXssEnabled: active.includes('DOM_XSS_BROWSER'),
+  };
+}
+
 const adminConfigSchema = z.object({
   sqlInjectionEnabled: z.boolean(),
   xssReflectionEnabled: z.boolean(),
   ssrfCallbackEnabled: z.boolean(),
   apiAuthzEnabled: z.boolean(),
   databaseMetadataEnabled: z.boolean(),
+  paymentPriceIntegrityEnabled: z.boolean().optional(),
+  tokenCapabilityEnabled: z.boolean().optional(),
+  domXssEnabled: z.boolean().optional(),
+  // Dedicated, admin-only, MFA-gated confirmation that this specific website
+  // is a non-production environment whose owner authorized active cart
+  // quantity/price/discount tampering probes. Setting this true is what also
+  // adds the PAYMENT_ACTIVE_TAMPERING module tag below; the worker separately
+  // re-checks this exact column (not just the module tag) before running any
+  // active probe.
+  activeTamperingAuthorized: z.boolean().optional(),
   approvedScope: z.array(z.string().trim().min(1).max(253)).min(1).max(20).optional(),
   dbConnectionTimeoutMs: z.number().int().min(1000).max(15000).optional(),
   companyName: z.string().trim().min(2).max(200).optional(),
@@ -906,7 +943,7 @@ deepScanRequestsRouter.get('/admin/:id/config', requireAuth(), requirePlatformAd
   const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
   if (!found) throw notFound('Deep scan request');
   const cfg = await ensureWebsiteSecurityConfig(found.id, found.organizationId, [found.websiteHost]);
-  res.json({ config: serializeMaskedWebsiteConfig(cfg) });
+  res.json({ config: { ...serializeMaskedWebsiteConfig(cfg), ...extraModuleFlags(found) } });
 });
 
 deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -926,6 +963,8 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
       ssrfCallbackEnabled: input.ssrfCallbackEnabled,
       apiAuthzEnabled: input.apiAuthzEnabled,
       databaseMetadataEnabled: input.databaseMetadataEnabled,
+      ...(input.paymentPriceIntegrityEnabled !== undefined ? { paymentPriceIntegrityEnabled: input.paymentPriceIntegrityEnabled } : {}),
+      ...(input.activeTamperingAuthorized !== undefined ? { activeTamperingAuthorized: input.activeTamperingAuthorized } : {}),
       approvedScope: scope,
       ...(input.dbConnectionTimeoutMs ? { dbConnectionTimeoutMs: input.dbConnectionTimeoutMs } : {}),
       updatedById: user.id,
@@ -938,6 +977,11 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(updated.ssrfCallbackEnabled ? ['SSRF_CALLBACK_SAFE'] : []),
     ...(updated.apiAuthzEnabled ? ['API_SECURITY'] : []),
     ...(updated.databaseMetadataEnabled ? ['DATABASE_METADATA'] : []),
+    ...(updated.paymentPriceIntegrityEnabled ? ['PAYMENT_PRICE_INTEGRITY'] : []),
+    ...(updated.activeTamperingAuthorized ? ['PAYMENT_ACTIVE_TAMPERING'] : []),
+    // Tags without a config column: take the submitted flag, else keep the current state.
+    ...(input.tokenCapabilityEnabled ?? extraModuleFlags(found).tokenCapabilityEnabled ? ['TOKEN_API_CAPABILITY'] : []),
+    ...(input.domXssEnabled ?? extraModuleFlags(found).domXssEnabled ? ['DOM_XSS_BROWSER'] : []),
   ];
   await prisma.deepScanRequest.update({
     where: { id: found.id },
@@ -957,7 +1001,7 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     organizationId: found.organizationId,
     metadata: { requestId: found.id, modulesList, approvedScope: scope },
   });
-  res.json({ config: serializeMaskedWebsiteConfig(updated) });
+  res.json({ config: { ...serializeMaskedWebsiteConfig(updated), ...extraModuleFlags({ approvedModules: modulesList, requestedModules: modulesList }) } });
 });
 
 const optionalApiPath = z
@@ -984,6 +1028,14 @@ const adminApiCredsSchema = z.object({
   accountBPassword: z.string().max(500).optional(),
   ownerBearerToken: z.string().min(6).max(4096).optional(),
   otherTenantBearerToken: z.string().min(6).max(4096).optional(),
+  // Generic auto-login: describe the target site's own login API once so a
+  // fresh token is fetched automatically instead of pasted in by hand.
+  loginPath: optionalApiPath,
+  loginEmailField: z.string().trim().max(100).optional(),
+  loginPasswordField: z.string().trim().max(100).optional(),
+  loginExtraFields: z.record(z.string().trim().min(1).max(100), z.string().trim().max(500)).optional(),
+  loginTokenJsonPath: z.string().trim().max(200).optional(),
+  loginTokenHeaderName: z.string().trim().max(100).optional(),
 });
 
 deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -998,9 +1050,14 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     : null;
   const ownerBearerToken = input.ownerBearerToken || prev?.ownerBearerToken;
   const otherTenantBearerToken = input.otherTenantBearerToken || prev?.otherTenantBearerToken;
+  const loginPath = input.loginPath || prev?.loginPath;
   const hasBasicA = input.authType === 'BASIC' && Boolean((input.accountAEmail || prev?.accountAEmail) && (input.accountAPassword || prev?.accountAPassword));
-  if (!ownerBearerToken && !hasBasicA) {
-    throw unprocessable('CREDENTIALS_REQUIRED', 'At least Account A credentials (token, cookie, API key, or Basic email/password) are required');
+  const hasSessionLoginA = input.authType === 'SESSION_LOGIN' && Boolean((input.accountAEmail || prev?.accountAEmail) && (input.accountAPassword || prev?.accountAPassword));
+  if (!ownerBearerToken && !hasBasicA && !hasSessionLoginA) {
+    throw unprocessable(
+      'CREDENTIALS_REQUIRED',
+      'At least Account A credentials are required: a token/cookie/API key, Basic email+password, or (for SESSION_LOGIN) a login path plus email+password',
+    );
   }
   if (
     ownerBearerToken &&
@@ -1015,6 +1072,15 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     otherTenantBearerToken,
     accountAPassword: input.accountAPassword || prev?.accountAPassword,
     accountBPassword: input.accountBPassword || prev?.accountBPassword,
+    loginPath,
+    loginEmailField: input.loginEmailField || prev?.loginEmailField,
+    loginPasswordField: input.loginPasswordField || prev?.loginPasswordField,
+    loginExtraFields: input.loginExtraFields || prev?.loginExtraFields,
+    loginTokenJsonPath: input.loginTokenJsonPath || prev?.loginTokenJsonPath,
+    loginTokenHeaderName: input.loginTokenHeaderName || prev?.loginTokenHeaderName,
+    loginHeaders: prev?.loginHeaders,
+    loginBodyTemplate: prev?.loginBodyTemplate,
+    loginTokenUse: prev?.loginTokenUse,
   });
   const updated = await prisma.websiteSecurityConfig.update({
     where: { requestId: found.id },
@@ -1030,6 +1096,53 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
   res.json({ config: serializeMaskedWebsiteConfig(updated) });
 });
 
+const discoverLoginSchema = z.object({
+  email: z.string().trim().max(254).optional(),
+  password: z.string().max(500).optional(),
+  loginPageHint: optionalApiPath,
+});
+
+deepScanRequestsRouter.post('/admin/:id/discover-login', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const input = parse(discoverLoginSchema, req.body);
+  const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
+  if (!found) throw notFound('Deep scan request');
+  const cfgRow = await prisma.websiteSecurityConfig.findUnique({ where: { requestId: found.id } });
+  const approvedScope = Array.isArray(cfgRow?.approvedScope) ? (cfgRow.approvedScope as string[]) : [found.websiteHost];
+  const prev = cfgRow?.apiAuthzConfigured && cfgRow.apiAuthzConfigEnc ? decryptApiAuthzConfig(found.id, cfgRow.apiAuthzConfigEnc) : null;
+  const email = input.email || prev?.accountAEmail;
+  const password = input.password || prev?.accountAPassword;
+  if (!email || !password) {
+    throw unprocessable('TEST_ACCOUNT_REQUIRED', 'Provide the test account email and password to discover the login flow with.');
+  }
+
+  const discovery = await discoverLoginFlow({
+    baseUrl: found.websiteUrl,
+    approvedScope,
+    email,
+    password,
+    allowPrivateNetworks: isLabHostAllowed(found.websiteHost),
+    loginPageHint: input.loginPageHint || undefined,
+  });
+
+  if (discovery.success && prev && prev.authType === 'SESSION_LOGIN') {
+    await prisma.websiteSecurityConfig.update({
+      where: { requestId: found.id },
+      data: { apiAuthzConfigEnc: encryptApiAuthzConfig(found.id, applyLoginDiscovery(prev, discovery)) },
+    });
+  }
+
+  await audit(req, {
+    action: 'deepscan.admin_login_discovery',
+    entityType: 'DeepScanRequest',
+    entityId: found.id,
+    organizationId: found.organizationId,
+    metadata: { requestId: found.id, success: discovery.success, loginPath: discovery.loginPath ?? null, triedPages: discovery.triedPages ?? [] },
+  });
+
+  res.json({ discovery });
+});
+
 deepScanRequestsRouter.post('/admin/:id/verify-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
   const requestId = assertUuid(req.params.id, 'Deep scan request');
   const found = await prisma.deepScanRequest.findUnique({ where: { id: requestId } });
@@ -1038,8 +1151,32 @@ deepScanRequestsRouter.post('/admin/:id/verify-credentials', requireAuth(), requ
   if (!cfgRow?.apiAuthzConfigured || !cfgRow.apiAuthzConfigEnc) {
     throw unprocessable('CREDENTIALS_NOT_CONFIGURED', 'Save API credentials first before testing.');
   }
-  const apiCfg = decryptApiAuthzConfig(found.id, cfgRow.apiAuthzConfigEnc);
+  let apiCfg = decryptApiAuthzConfig(found.id, cfgRow.apiAuthzConfigEnc);
   const approvedScope = Array.isArray(cfgRow.approvedScope) ? (cfgRow.approvedScope as string[]) : [found.websiteHost];
+
+  // Auto sign-in: for SESSION_LOGIN sites, log in as each configured test
+  // account and use the fresh token instead of a manually pasted one.
+  let autoLogin: { accountA?: { success: boolean; error?: string }; accountB?: { success: boolean; error?: string } } | undefined;
+  const shaped = await ensureLoginShape({ baseUrl: found.websiteUrl, approvedScope, authConfig: apiCfg, allowPrivateNetworks: isLabHostAllowed(found.websiteHost) });
+  if (shaped.changed) {
+    apiCfg = shaped.config;
+    await prisma.websiteSecurityConfig.update({ where: { requestId: found.id }, data: { apiAuthzConfigEnc: encryptApiAuthzConfig(found.id, apiCfg) } });
+  } else if (shaped.discovery && !shaped.discovery.success) {
+    autoLogin = { accountA: { success: false, error: `Could not learn the login flow automatically: ${shaped.discovery.error ?? 'unknown error'}` } };
+  }
+  const refreshed = await refreshSessionLoginCredentials({ baseUrl: found.websiteUrl, approvedScope, authConfig: apiCfg });
+  if (refreshed.accountA || refreshed.accountB) {
+    autoLogin = {
+      ...(refreshed.accountA ? { accountA: { success: refreshed.accountA.success, error: refreshed.accountA.error } } : {}),
+      ...(refreshed.accountB ? { accountB: { success: refreshed.accountB.success, error: refreshed.accountB.error } } : {}),
+    };
+  }
+  if (refreshed.changed) {
+    apiCfg = refreshed.config;
+    const reEnc = encryptApiAuthzConfig(found.id, apiCfg);
+    await prisma.websiteSecurityConfig.update({ where: { requestId: found.id }, data: { apiAuthzConfigEnc: reEnc } });
+  }
+
   const unauthenticatedPath = apiCfg.unauthenticatedPath || '/api/me';
   const ownerResourcePath = apiCfg.ownerResourcePath || '/api/me';
   const crossTenantResourcePath = apiCfg.crossTenantResourcePath || ownerResourcePath;
@@ -1128,6 +1265,7 @@ deepScanRequestsRouter.post('/admin/:id/verify-credentials', requireAuth(), requ
                   : `Cross-tenant check returned HTTP ${crossCheck.status} on ${crossCheck.path}.`
                 : 'Cross-tenant check did not run.',
       },
+      ...(autoLogin ? { autoLogin } : {}),
     },
   });
 });
@@ -1297,7 +1435,7 @@ deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requi
   const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
     ? result.overallAssessmentStatus
     : run.status;
-  const report = renderAssessmentPdf({
+  const report = await renderAssessmentPdf({
     title: `Security Assessment - ${run.companyName}`,
     generatedAt: run.completedAt ?? new Date(),
     requestId: run.requestId,
@@ -1311,6 +1449,7 @@ deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requi
     paymentAssessment,
     browserAssessment,
     credentialVerification,
+    executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
     findings,
   });
   res.setHeader('content-type', 'application/pdf');
@@ -1335,7 +1474,7 @@ deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatform
   const approvedScope = safeScope(input.approvedScope, request.websiteHost);
   if (!approvedScope.includes(request.websiteHost)) throw unprocessable('SCOPE_REQUIRED', 'Approved scope must include the submitted website host');
   const approvedModules = [...new Set(input.approvedModules)];
-  if (approvedModules.some((m) => !['PASSIVE_WEBSITE_SCAN', 'SQL_INJECTION_SAFE', 'XSS_REFLECTION_SAFE', 'SSRF_CALLBACK_SAFE', 'API_SECURITY', 'DATABASE_METADATA'].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
+  if (approvedModules.some((m) => ![...IMPLEMENTED_DEEP_SCAN_MODULES].includes(m))) throw unprocessable('MODULE_NOT_IMPLEMENTED', 'One or more selected modules do not have an execution implementation');
   if (approvedModules.some((m) => !request.requestedModules.includes(m))) throw unprocessable('MODULE_SCOPE_MISMATCH', 'Only requested modules can be approved');
   const now = new Date();
   const expiresAt = new Date(now.getTime() + input.validityDays * 86400_000);
