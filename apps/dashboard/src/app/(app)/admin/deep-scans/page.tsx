@@ -606,6 +606,12 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const latestRun = item.latestRun;
   const isRunActive = latestRun?.status === 'QUEUED' || latestRun?.status === 'RUNNING';
 
+  const postureHistory = useQuery({
+    queryKey: ['posture-history', item.id],
+    queryFn: () => api<{ items: Array<{ runId: string; completedAt: string | null; postureScore: number; riskRating: string; confirmedCount: number; potentialCount: number }> }>(`/deep-scan-requests/admin/${item.id}/posture-history`, { org: false }),
+    enabled: latestRun?.status === 'COMPLETED',
+  });
+
   return (
     <details className="rounded-lg border border-border bg-surface-2/40 p-3">
       <summary className="flex cursor-pointer items-center justify-between text-sm font-medium text-fg">
@@ -697,12 +703,17 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
                   })()}
                 </div>
                 {latestRun.status === 'COMPLETED' && (
-                  <a
-                    className="font-medium text-accent underline underline-offset-4"
-                    href={`/api/v1/deep-scan-requests/admin/runs/${latestRun.id}/report.pdf`}
-                  >
-                    Download PDF report
-                  </a>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a className="font-medium text-accent underline underline-offset-4" href={`/api/v1/deep-scan-requests/admin/runs/${latestRun.id}/report.pdf`}>
+                      Download PDF
+                    </a>
+                    <a className="font-medium text-accent underline underline-offset-4" href={`/api/v1/deep-scan-requests/admin/runs/${latestRun.id}/report.json`}>
+                      JSON
+                    </a>
+                    <a className="font-medium text-accent underline underline-offset-4" href={`/api/v1/deep-scan-requests/admin/runs/${latestRun.id}/report.sarif`}>
+                      SARIF
+                    </a>
+                  </div>
                 )}
               </div>
               <p className="text-[11px] text-muted">
@@ -727,6 +738,26 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
                     {typeof latestRun.results.postureScore === 'number' && <span className="text-[11px] text-muted">Security posture {latestRun.results.postureScore}/100</span>}
                   </div>
                   {latestRun.results.executiveNarrative && <p className="mt-2 text-fg">{latestRun.results.executiveNarrative}</p>}
+                </div>
+              )}
+              {postureHistory.data && postureHistory.data.items.length > 1 && (
+                <div className="rounded-md border border-border bg-surface p-3">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">Posture score history</span>
+                  <table className="mt-2 w-full text-left text-[11px]">
+                    <thead className="text-muted">
+                      <tr><th className="pr-3">Completed</th><th className="pr-3">Score</th><th className="pr-3">Risk</th><th>Confirmed / Potential</th></tr>
+                    </thead>
+                    <tbody>
+                      {postureHistory.data.items.map((run) => (
+                        <tr key={run.runId} className={run.runId === latestRun.id ? 'font-medium text-fg' : 'text-muted'}>
+                          <td className="pr-3">{run.completedAt ? new Date(run.completedAt).toLocaleString() : '—'}</td>
+                          <td className="pr-3">{run.postureScore}/100</td>
+                          <td className="pr-3">{run.riskRating}</td>
+                          <td>{run.confirmedCount} / {run.potentialCount}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
               {latestRun.results?.summary && <p className="text-fg">{latestRun.results.summary}</p>}

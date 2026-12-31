@@ -15,6 +15,8 @@ import { requireAuth, requireMfa, requireOrg, requirePermission } from '../../mi
 import { publicScanLimiter } from '../../middleware/rate-limit';
 import { PublicScanError, runPublicScan } from '../public-scan/engine';
 import { renderAssessmentPdf } from './pdf-report';
+import { buildAssessmentJsonReport, buildAssessmentSarifReport } from './export-formats';
+import { buildReportSummary, enrichFinding } from './report-model';
 import { runReadOnlyApiAuthorizationChecks } from './api-authz-live';
 import { applyLoginDiscovery, ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 import { discoverLoginFlow } from './login-flow-discovery';
@@ -97,6 +99,97 @@ function findingDeltaNote(value: unknown): string {
   const labels = ['new', 'persistent', 'resolved'] as const;
   const parts = labels.map((key) => key + ': ' + (Array.isArray(delta[key]) ? (delta[key] as unknown[]).map(String).join(', ') || 'none' : 'none'));
   return ' Retest comparison — ' + parts.join('; ') + '.';
+}
+
+type CompletedRunRow = {
+  id: string; requestId: string; organizationId: string; status: string; results: unknown; completedAt: Date | null;
+  websiteHost: string; companyName: string;
+};
+
+/**
+ * Loads a completed run and builds the exact sanitized `AssessmentReportInput`
+ * the PDF renderer consumes — the single source of truth shared by the PDF,
+ * JSON and SARIF export routes so none of them can diverge or leak more than
+ * the others. `orgId` scopes the lookup for org-facing routes; pass `null`
+ * for the platform-admin routes, which look up by run id alone.
+ */
+async function loadAssessmentReportInput(runId: string, orgId: string | null): Promise<{
+  run: CompletedRunRow;
+  input: Parameters<typeof renderAssessmentPdf>[0];
+}> {
+  const rows = orgId
+    ? await prisma.$queryRawUnsafe<CompletedRunRow[]>(
+        'SELECT r."id",r."requestId",r."organizationId",r."status",r."results",r."completedAt",d."websiteHost",d."companyName" FROM "DeepScanRun" r JOIN "DeepScanRequest" d ON d."id"=r."requestId" WHERE r."id"=$1::uuid AND r."organizationId"=$2::uuid AND d."organizationId"=$2::uuid LIMIT 1',
+        runId, orgId,
+      )
+    : await prisma.$queryRawUnsafe<CompletedRunRow[]>(
+        'SELECT r."id",r."requestId",r."organizationId",r."status",r."results",r."completedAt",d."websiteHost",d."companyName" FROM "DeepScanRun" r JOIN "DeepScanRequest" d ON d."id"=r."requestId" WHERE r."id"=$1::uuid LIMIT 1',
+        runId,
+      );
+  const run = rows[0];
+  if (!run) throw notFound('Assessment run');
+  if (run.status !== 'COMPLETED' || !run.results || typeof run.results !== 'object') {
+    throw unprocessable('REPORT_NOT_READY', 'A completed assessment with stored results is required');
+  }
+  const result = run.results as Record<string, unknown>;
+  const findings = Array.isArray(result.findings)
+    ? result.findings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object').slice(0, 100)
+    : [];
+  const callbackIds = Array.isArray(result.callbackIds) ? result.callbackIds.filter((id): id is string => typeof id === 'string') : [];
+  const callbackRecords = callbackIds.length ? await prisma.ssrfCallbackToken.findMany({
+    where: { id: { in: callbackIds }, organizationId: run.organizationId },
+    select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true },
+  }) : [];
+  const callbackHits = callbackRecords.reduce((sum, callback) => sum + callback.hitCount, 0);
+  if (callbackHits > 0 && !findings.some((finding) => finding.code === 'SSRF_CALLBACK_CONFIRMED')) findings.push({
+    code: 'SSRF_CALLBACK_CONFIRMED',
+    title: 'Server-side request reached the controlled callback receiver',
+    severity: 'HIGH',
+    confidence: 'HIGH',
+    description: 'The operator-controlled external callback endpoint received a request associated with this assessment token. This confirms an outbound request from the target environment, but does not prove access to an internal service or private data.',
+    recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
+    evidence: {
+      callbackHits,
+      firstSeenAt: callbackRecords.find((callback) => callback.firstSeenAt)?.firstSeenAt?.toISOString() ?? null,
+      lastSeenAt: callbackRecords.find((callback) => callback.lastSeenAt)?.lastSeenAt?.toISOString() ?? null,
+    },
+  });
+  const moduleStatuses = Array.isArray(result.moduleStatuses)
+    ? (result.moduleStatuses as Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>)
+    : undefined;
+  const apiGraphqlAssessment = result.apiGraphqlAssessment && typeof result.apiGraphqlAssessment === 'object'
+    ? (result.apiGraphqlAssessment as Parameters<typeof renderAssessmentPdf>[0]['apiGraphqlAssessment'])
+    : undefined;
+  const paymentAssessment = result.paymentAssessment && typeof result.paymentAssessment === 'object'
+    ? (result.paymentAssessment as Parameters<typeof renderAssessmentPdf>[0]['paymentAssessment'])
+    : undefined;
+  const browserAssessment = result.browserAssessment && typeof result.browserAssessment === 'object'
+    ? (result.browserAssessment as Parameters<typeof renderAssessmentPdf>[0]['browserAssessment'])
+    : undefined;
+  const credentialVerification = result.credentialVerification && typeof result.credentialVerification === 'object'
+    ? (result.credentialVerification as Parameters<typeof renderAssessmentPdf>[0]['credentialVerification'])
+    : undefined;
+  const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
+    ? result.overallAssessmentStatus
+    : run.status;
+  const input: Parameters<typeof renderAssessmentPdf>[0] = {
+    title: `Security Assessment - ${run.companyName}`,
+    generatedAt: run.completedAt ?? new Date(),
+    requestId: run.requestId,
+    runId: run.id,
+    host: run.websiteHost,
+    status: effectiveStatus,
+    summary: String(result.summary ?? 'Assessment completed; see finding list.'),
+    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
+    moduleStatuses,
+    apiGraphqlAssessment,
+    paymentAssessment,
+    browserAssessment,
+    credentialVerification,
+    executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
+    findings,
+  };
+  return { run, input };
 }
 
 async function loadRetestParent(parentId: string | undefined, requestId: string, organizationId: string, expectedModule: string) {
@@ -470,82 +563,36 @@ deepScanRequestsRouter.get('/reports/:reportId.pdf', requireAuth(), requireOrg, 
 deepScanRequestsRouter.get('/runs/:runId/report.pdf', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
   const { org } = tenant(req);
   const runId = assertUuid(req.params.runId, 'Assessment run');
-  const rows = await prisma.$queryRawUnsafe<Array<{
-    id: string; requestId: string; status: string; results: unknown; completedAt: Date | null;
-    websiteHost: string; companyName: string;
-  }>>(
-    'SELECT r."id",r."requestId",r."status",r."results",r."completedAt",d."websiteHost",d."companyName" FROM "DeepScanRun" r JOIN "DeepScanRequest" d ON d."id"=r."requestId" WHERE r."id"=$1::uuid AND r."organizationId"=$2::uuid AND d."organizationId"=$2::uuid LIMIT 1',
-    runId, org.id,
-  );
-  const run = rows[0];
-  if (!run) throw notFound('Assessment run');
-  if (run.status !== 'COMPLETED' || !run.results || typeof run.results !== 'object') {
-    throw unprocessable('REPORT_NOT_READY', 'A completed assessment with stored results is required');
-  }
-  const result = run.results as Record<string, unknown>;
-  const findings = Array.isArray(result.findings)
-    ? result.findings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object').slice(0, 100)
-    : [];
-  const callbackIds = Array.isArray(result.callbackIds) ? result.callbackIds.filter((id): id is string => typeof id === 'string') : [];
-  const callbackRecords = callbackIds.length ? await prisma.ssrfCallbackToken.findMany({
-    where: { id: { in: callbackIds }, organizationId: org.id },
-    select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true },
-  }) : [];
-  const callbackHits = callbackRecords.reduce((sum, callback) => sum + callback.hitCount, 0);
-  if (callbackHits > 0 && !findings.some((finding) => finding.code === 'SSRF_CALLBACK_CONFIRMED')) findings.push({
-    code: 'SSRF_CALLBACK_CONFIRMED',
-    title: 'Server-side request reached the controlled callback receiver',
-    severity: 'HIGH',
-    confidence: 'HIGH',
-    description: 'The operator-controlled external callback endpoint received a request associated with this assessment token. This confirms an outbound request from the target environment, but does not prove access to an internal service or private data.',
-    recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
-    evidence: {
-      callbackHits,
-      firstSeenAt: callbackRecords.find((callback) => callback.firstSeenAt)?.firstSeenAt?.toISOString() ?? null,
-      lastSeenAt: callbackRecords.find((callback) => callback.lastSeenAt)?.lastSeenAt?.toISOString() ?? null,
-    },
-  });
-  const moduleStatuses = Array.isArray(result.moduleStatuses)
-    ? (result.moduleStatuses as Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>)
-    : undefined;
-  const apiGraphqlAssessment = result.apiGraphqlAssessment && typeof result.apiGraphqlAssessment === 'object'
-    ? (result.apiGraphqlAssessment as Parameters<typeof renderAssessmentPdf>[0]['apiGraphqlAssessment'])
-    : undefined;
-  const paymentAssessment = result.paymentAssessment && typeof result.paymentAssessment === 'object'
-    ? (result.paymentAssessment as Parameters<typeof renderAssessmentPdf>[0]['paymentAssessment'])
-    : undefined;
-  const browserAssessment = result.browserAssessment && typeof result.browserAssessment === 'object'
-    ? (result.browserAssessment as Parameters<typeof renderAssessmentPdf>[0]['browserAssessment'])
-    : undefined;
-  const credentialVerification = result.credentialVerification && typeof result.credentialVerification === 'object'
-    ? (result.credentialVerification as Parameters<typeof renderAssessmentPdf>[0]['credentialVerification'])
-    : undefined;
-  const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
-    ? result.overallAssessmentStatus
-    : run.status;
-  const report = await renderAssessmentPdf({
-    title: `Security Assessment - ${run.companyName}`,
-    generatedAt: run.completedAt ?? new Date(),
-    requestId: run.requestId,
-    runId: run.id,
-    host: run.websiteHost,
-    status: effectiveStatus,
-    summary: String(result.summary ?? 'Assessment completed; see finding list.'),
-    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
-    moduleStatuses,
-    apiGraphqlAssessment,
-    paymentAssessment,
-    browserAssessment,
-    credentialVerification,
-    executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
-    findings,
-  });
+  const { run, input } = await loadAssessmentReportInput(runId, org.id);
+  const report = await renderAssessmentPdf(input);
   res.setHeader('content-type', 'application/pdf');
   res.setHeader('content-disposition', `attachment; filename="paymentproof-assessment-${run.id}.pdf"`);
   res.setHeader('content-length', String(report.bytes.length));
   res.setHeader('x-report-sha256', report.sha256);
   res.setHeader('cache-control', 'private, no-store');
   res.status(200).send(report.bytes);
+});
+
+deepScanRequestsRouter.get('/runs/:runId/report.json', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const runId = assertUuid(req.params.runId, 'Assessment run');
+  const { run, input } = await loadAssessmentReportInput(runId, org.id);
+  const report = buildAssessmentJsonReport(input);
+  res.setHeader('content-type', 'application/json');
+  res.setHeader('content-disposition', `attachment; filename="paymentproof-assessment-${run.id}.json"`);
+  res.setHeader('cache-control', 'private, no-store');
+  res.status(200).json(report);
+});
+
+deepScanRequestsRouter.get('/runs/:runId/report.sarif', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
+  const { org } = tenant(req);
+  const runId = assertUuid(req.params.runId, 'Assessment run');
+  const { run, input } = await loadAssessmentReportInput(runId, org.id);
+  const report = buildAssessmentSarifReport(input);
+  res.setHeader('content-type', 'application/sarif+json');
+  res.setHeader('content-disposition', `attachment; filename="paymentproof-assessment-${run.id}.sarif"`);
+  res.setHeader('cache-control', 'private, no-store');
+  res.status(200).json(report);
 });
 
 deepScanRequestsRouter.get('/runs/:runId/callbacks', requireAuth(), requireOrg, requirePermission('publicscan.view'), async (req, res) => {
@@ -1463,82 +1510,58 @@ deepScanRequestsRouter.post('/admin/:id/start-orchestration', publicScanLimiter,
 
 deepScanRequestsRouter.get('/admin/runs/:runId/report.pdf', requireAuth(), requirePlatformAdmin, async (req, res) => {
   const runId = assertUuid(req.params.runId, 'Assessment run');
-  const rows = await prisma.$queryRawUnsafe<Array<{
-    id: string; requestId: string; organizationId: string; status: string; results: unknown; completedAt: Date | null;
-    websiteHost: string; companyName: string;
-  }>>(
-    'SELECT r."id",r."requestId",r."organizationId",r."status",r."results",r."completedAt",d."websiteHost",d."companyName" FROM "DeepScanRun" r JOIN "DeepScanRequest" d ON d."id"=r."requestId" WHERE r."id"=$1::uuid LIMIT 1',
-    runId,
-  );
-  const run = rows[0];
-  if (!run) throw notFound('Assessment run');
-  if (run.status !== 'COMPLETED' || !run.results || typeof run.results !== 'object') {
-    throw unprocessable('REPORT_NOT_READY', 'A completed assessment with stored results is required');
-  }
-  const result = run.results as Record<string, unknown>;
-  const findings = Array.isArray(result.findings)
-    ? result.findings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object').slice(0, 100)
-    : [];
-  const callbackIds = Array.isArray(result.callbackIds) ? result.callbackIds.filter((id): id is string => typeof id === 'string') : [];
-  const callbackRecords = callbackIds.length ? await prisma.ssrfCallbackToken.findMany({
-    where: { id: { in: callbackIds }, organizationId: run.organizationId },
-    select: { id: true, hitCount: true, firstSeenAt: true, lastSeenAt: true },
-  }) : [];
-  const callbackHits = callbackRecords.reduce((sum, callback) => sum + callback.hitCount, 0);
-  if (callbackHits > 0 && !findings.some((finding) => finding.code === 'SSRF_CALLBACK_CONFIRMED')) findings.push({
-    code: 'SSRF_CALLBACK_CONFIRMED',
-    title: 'Server-side request reached the controlled callback receiver',
-    severity: 'HIGH',
-    confidence: 'HIGH',
-    description: 'The operator-controlled external callback endpoint received a request associated with this assessment token. This confirms an outbound request from the target environment, but does not prove access to an internal service or private data.',
-    recommendation: 'Trace the affected URL-fetch feature, enforce destination allowlists, reject private/loopback/link-local/metadata addresses after DNS resolution, and validate every redirect hop.',
-    evidence: {
-      callbackHits,
-      firstSeenAt: callbackRecords.find((callback) => callback.firstSeenAt)?.firstSeenAt?.toISOString() ?? null,
-      lastSeenAt: callbackRecords.find((callback) => callback.lastSeenAt)?.lastSeenAt?.toISOString() ?? null,
-    },
-  });
-  const moduleStatuses = Array.isArray(result.moduleStatuses)
-    ? (result.moduleStatuses as Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>)
-    : undefined;
-  const apiGraphqlAssessment = result.apiGraphqlAssessment && typeof result.apiGraphqlAssessment === 'object'
-    ? (result.apiGraphqlAssessment as Parameters<typeof renderAssessmentPdf>[0]['apiGraphqlAssessment'])
-    : undefined;
-  const paymentAssessment = result.paymentAssessment && typeof result.paymentAssessment === 'object'
-    ? (result.paymentAssessment as Parameters<typeof renderAssessmentPdf>[0]['paymentAssessment'])
-    : undefined;
-  const browserAssessment = result.browserAssessment && typeof result.browserAssessment === 'object'
-    ? (result.browserAssessment as Parameters<typeof renderAssessmentPdf>[0]['browserAssessment'])
-    : undefined;
-  const credentialVerification = result.credentialVerification && typeof result.credentialVerification === 'object'
-    ? (result.credentialVerification as Parameters<typeof renderAssessmentPdf>[0]['credentialVerification'])
-    : undefined;
-  const effectiveStatus = typeof result.overallAssessmentStatus === 'string'
-    ? result.overallAssessmentStatus
-    : run.status;
-  const report = await renderAssessmentPdf({
-    title: `Security Assessment - ${run.companyName}`,
-    generatedAt: run.completedAt ?? new Date(),
-    requestId: run.requestId,
-    runId: run.id,
-    host: run.websiteHost,
-    status: effectiveStatus,
-    summary: String(result.summary ?? 'Assessment completed; see finding list.'),
-    scopeNote: String(result.scopeNote ?? 'Only approved modules and scope were assessed.') + findingDeltaNote(result.findingDelta),
-    moduleStatuses,
-    apiGraphqlAssessment,
-    paymentAssessment,
-    browserAssessment,
-    credentialVerification,
-    executiveNarrative: typeof result.executiveNarrative === 'string' ? result.executiveNarrative : undefined,
-    findings,
-  });
+  const { run, input } = await loadAssessmentReportInput(runId, null);
+  const report = await renderAssessmentPdf(input);
   res.setHeader('content-type', 'application/pdf');
   res.setHeader('content-disposition', `attachment; filename="paymentproof-assessment-${run.id}.pdf"`);
   res.setHeader('content-length', String(report.bytes.length));
   res.setHeader('x-report-sha256', report.sha256);
   res.setHeader('cache-control', 'private, no-store');
   res.status(200).send(report.bytes);
+});
+
+deepScanRequestsRouter.get('/admin/runs/:runId/report.json', requireAuth(), requirePlatformAdmin, async (req, res) => {
+  const runId = assertUuid(req.params.runId, 'Assessment run');
+  const { run, input } = await loadAssessmentReportInput(runId, null);
+  const report = buildAssessmentJsonReport(input);
+  res.setHeader('content-type', 'application/json');
+  res.setHeader('content-disposition', `attachment; filename="paymentproof-assessment-${run.id}.json"`);
+  res.setHeader('cache-control', 'private, no-store');
+  res.status(200).json(report);
+});
+
+deepScanRequestsRouter.get('/admin/runs/:runId/report.sarif', requireAuth(), requirePlatformAdmin, async (req, res) => {
+  const runId = assertUuid(req.params.runId, 'Assessment run');
+  const { run, input } = await loadAssessmentReportInput(runId, null);
+  const report = buildAssessmentSarifReport(input);
+  res.setHeader('content-type', 'application/sarif+json');
+  res.setHeader('content-disposition', `attachment; filename="paymentproof-assessment-${run.id}.sarif"`);
+  res.setHeader('cache-control', 'private, no-store');
+  res.status(200).json(report);
+});
+
+deepScanRequestsRouter.get('/admin/:id/posture-history', requireAuth(), requirePlatformAdmin, async (req, res) => {
+  const requestId = assertUuid(req.params.id, 'Deep scan request');
+  const runs = await prisma.$queryRawUnsafe<Array<{ id: string; results: unknown; completedAt: Date | null }>>(
+    'SELECT "id","results","completedAt" FROM "DeepScanRun" WHERE "requestId"=$1::uuid AND "status"=\'COMPLETED\' AND "results" IS NOT NULL ORDER BY "completedAt" ASC NULLS LAST LIMIT 100',
+    requestId,
+  );
+  const items = runs.map((run) => {
+    const result = run.results && typeof run.results === 'object' ? (run.results as Record<string, unknown>) : {};
+    const findings = Array.isArray(result.findings)
+      ? result.findings.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      : [];
+    const summary = buildReportSummary(findings.map(enrichFinding), { host: '' });
+    return {
+      runId: run.id,
+      completedAt: run.completedAt?.toISOString() ?? null,
+      postureScore: summary.postureScore,
+      riskRating: summary.riskRating,
+      confirmedCount: summary.counts.confirmed,
+      potentialCount: summary.counts.potential,
+    };
+  });
+  res.json({ items });
 });
 
 deepScanRequestsRouter.post('/admin/:id/approve', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
