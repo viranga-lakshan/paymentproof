@@ -3,6 +3,7 @@ import { canonicalJson, isPatternWithinScope, NetworkPolicyError, normalizeHostP
 import { TEST_METHOD_INFO } from '@paymentproof/shared-types';
 import { approveAssessmentSchema, assessmentListQuerySchema, createAssessmentSchema } from '@paymentproof/validation';
 import { Router } from 'express';
+import { config } from '../../config/env';
 import { audit } from '../../lib/audit';
 import { tenant } from '../../lib/context';
 import { notFound, unprocessable } from '../../lib/errors';
@@ -277,7 +278,10 @@ assessmentsRouter.post('/:id/start', requirePermission('assessment.execute'), as
   });
   res.json({ assessment: updated });
   // Fire-and-forget: this deployment runs no separate worker process (see engine.ts).
-  runAssessment(a.id).catch((err) => logger.error({ err, assessmentId: a.id }, 'assessment execution failed'));
+  // Tests disable this and invoke runAssessment() explicitly for deterministic ordering.
+  if (config().AUTO_RUN_ASSESSMENTS) {
+    runAssessment(a.id).catch((err) => logger.error({ err, assessmentId: a.id }, 'assessment execution failed'));
+  }
 });
 
 assessmentsRouter.post('/:id/cancel', requirePermission('assessment.execute'), async (req, res) => {

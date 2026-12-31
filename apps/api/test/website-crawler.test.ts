@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { canonicalizeCrawlUrl } from '../src/lib/website-crawler';
+import { runAssessment } from '../src/modules/assessments/engine';
 import { call, createApprovedScanRequest, createLegacyTestApp, enableMfa, inDays, signupWithOrg, startLabSite, targetInput, type Client } from './helpers';
 
 const legacyApp = createLegacyTestApp();
@@ -275,6 +276,7 @@ describe('website crawling & public source inspection module', () => {
       const aId = createdA.body.assessment.id as string;
       await call(c, 'post', `/api/v1/assessments/${aId}/approve`, { attestationText: 'Approved for passive crawl inspection.' }).expect(200);
       await call(c, 'post', `/api/v1/assessments/${aId}/start`).expect(200);
+      await runAssessment(aId);
       await waitForAssessment(c, aId, 'COMPLETED');
 
       const resultsRes = await call(c, 'get', `/api/v1/assessments/${aId}/results`).expect(200);
