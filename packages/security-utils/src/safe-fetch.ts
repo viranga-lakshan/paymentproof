@@ -6,7 +6,7 @@ import type { TLSSocket } from 'node:tls';
 import { checkAddress, NetworkPolicyError, validateUrl, type NetworkPolicy } from './network-policy';
 
 export interface SafeFetchOptions {
-  method?: 'GET' | 'HEAD' | 'POST' | 'OPTIONS';
+  method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'OPTIONS';
   headers?: Record<string, string>;
   body?: string | Buffer;
   timeoutMs?: number;

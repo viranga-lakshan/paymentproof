@@ -263,6 +263,155 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       'Never pass URL-derived data to innerHTML/outerHTML/document.write/insertAdjacentHTML/eval. Use textContent/setAttribute, context-encode output, and deploy a strict CSP without unsafe-inline/unsafe-eval.',
   },
+  CSRF_TOKEN_STATIC_ACROSS_SESSIONS: {
+    cwe: 'CWE-352: Cross-Site Request Forgery (CSRF)',
+    owasp: 'OWASP A01:2021 Broken Access Control',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The anti-CSRF token on a state-changing form was proven to stay identical across two independent, unrelated page loads. An attacker can harvest that same fixed token from a public page load and embed it in a forged cross-site request, since the token never actually changes per session or request.',
+    developerRemediation:
+      'Generate a fresh, cryptographically random anti-CSRF token per session (or per request), bind it to the session server-side, and reject any submission whose token does not match.',
+  },
+  CSRF_TOKEN_MISSING_ON_FORM: {
+    cwe: 'CWE-352: Cross-Site Request Forgery (CSRF)',
+    owasp: 'OWASP A01:2021 Broken Access Control',
+    attackerNarrative:
+      'A state-changing POST form has no recognizable anti-CSRF token field. If the server does not validate CSRF some other way (SameSite cookie, custom header, Origin check), an attacker can submit this form from another site using the victim\'s existing session.',
+    developerRemediation:
+      'Protect every state-changing request with a synchronizer token, double-submit cookie, or a strict SameSite session cookie plus Origin/Referer verification.',
+  },
+  OPEN_REDIRECT_CONFIRMED: {
+    cwe: 'CWE-601: URL Redirection to Untrusted Site',
+    owasp: 'OWASP A01:2021 Broken Access Control',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N',
+    attackerNarrative:
+      'A redirect parameter was actively proven to send users to an attacker-chosen destination: the server echoed a crafted value straight into its Location header. An attacker can send a victim a link on the trusted domain that silently forwards them to a phishing page.',
+    developerRemediation:
+      'Restrict redirect targets to relative paths or an explicit server-side allow-list of destination hosts; never redirect to a client-supplied absolute URL.',
+  },
+  SSTI_EVALUATED: {
+    cwe: 'CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A harmless arithmetic template expression was evaluated by the server and its result reflected back. Template engines that evaluate attacker input this way are typically also exploitable for full remote code execution, not just data disclosure.',
+    developerRemediation:
+      'Never pass user input into a template string that is itself re-parsed as a template; treat user input only as data inside a template\'s rendering context. Use a logic-less/sandboxed templating mode if the engine offers one.',
+  },
+  CMDI_OUTPUT_REFLECTED: {
+    cwe: 'CWE-78: OS Command Injection',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A harmless "echo" command appended with shell metacharacters was executed and its output reflected directly in the response. An attacker can run arbitrary operating-system commands with the privileges of the web application.',
+    developerRemediation:
+      'Never build shell commands from user input. Use APIs that invoke a program directly with an argument array (no shell interpretation), and strictly validate/allow-list any input that must reach a command line.',
+  },
+  CMDI_TIME_DIFFERENTIAL: {
+    cwe: 'CWE-78: OS Command Injection',
+    owasp: 'OWASP A03:2021 Injection',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A bounded two-second "sleep" shell payload measurably delayed the response, a strong blind command-injection signal. An attacker can likely run arbitrary commands even with no visible output difference.',
+    developerRemediation: 'Never build shell commands from user input; verify the suspected code path in a staging environment before treating this as fully confirmed.',
+  },
+  XXE_OOB_CONFIRMED: {
+    cwe: 'CWE-611: Improper Restriction of XML External Entity Reference',
+    owasp: 'OWASP A05:2021 Security Misconfiguration',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      'The XML parser resolved an attacker-declared external entity out-of-band. The same mechanism typically also lets an attacker read local files, reach internal-only services, or cause denial of service via entity expansion.',
+    developerRemediation:
+      'Disable external entity and DTD processing in every XML parser used by the application; prefer a data format with no entity concept (JSON) where the integration allows it.',
+  },
+  UPLOAD_DANGEROUS_EXTENSION_ACCEPTED: {
+    cwe: 'CWE-434: Unrestricted Upload of File with Dangerous Type',
+    owasp: 'OWASP A04:2021 Insecure Design',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'A file with a double extension and a mismatched declared content type was accepted and is reachable at a predictable public URL. If the server (or a misconfigured handler) ever executes files by extension, an attacker who can control the content of a future upload could achieve remote code execution.',
+    developerRemediation:
+      'Validate uploads by server-side content inspection rather than filename or declared MIME type, store uploads outside the web root (or with execution disabled), normalize/strip extensions, and serve user uploads from a separate origin with a restrictive Content-Type and Content-Disposition.',
+  },
+  UPLOAD_CONTENT_TYPE_NOT_VALIDATED: {
+    cwe: 'CWE-434: Unrestricted Upload of File with Dangerous Type',
+    owasp: 'OWASP A04:2021 Insecure Design',
+    attackerNarrative:
+      'An upload endpoint accepted a file whose filename and declared content type were inconsistent and included a dangerous secondary extension. This alone does not prove the file is web-accessible or executable, but it shows the server is not validating upload type.',
+    developerRemediation:
+      'Validate uploaded file content server-side (magic bytes/real parsing), reject dangerous extensions wherever they appear in the filename, and confirm uploaded files are stored outside the web root or are otherwise non-executable.',
+  },
+  API_CROSS_TENANT_WRITE_CONFIRMED: {
+    cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key',
+    owasp: 'OWASP API1:2023 Broken Object Level Authorization',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      "One authorized account was able to WRITE to another tenant's object, confirmed by an independent read-back as the victim account. An attacker with any account can modify, corrupt, or deface other customers' orders, invoices, or profile data by changing an ID/reference in a write request.",
+    developerRemediation:
+      'Enforce object-level authorization on every write: verify the authenticated principal owns (or is granted) the target object server-side before applying any mutation, independent of the object-level checks already applied to reads.',
+  },
+  API_CROSS_TENANT_WRITE_POTENTIAL: {
+    cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key',
+    owasp: 'OWASP API1:2023 Broken Object Level Authorization',
+    attackerNarrative:
+      "A write to another tenant's object returned a success status, which is itself a warning sign even though the specific field change could not be independently confirmed via read-back.",
+    developerRemediation:
+      'Manually verify whether this write endpoint enforces object-level authorization; a 2xx response to an unauthorized write should not occur regardless of whether this specific probe could confirm persistence.',
+  },
+  API_PRIVILEGE_ESCALATION_CONFIRMED: {
+    cwe: 'CWE-269: Improper Privilege Management',
+    owasp: 'OWASP API3:2023 Broken Object Property Level Authorization',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H',
+    attackerNarrative:
+      'A normal account escalated its own privileges by adding undocumented fields (role/admin/permission flags) to a write request it was already authorized to send, confirmed by an independent read-back. Any registered user can become an administrator this way.',
+    developerRemediation:
+      'Allow-list the exact fields each write endpoint accepts server-side; never bind request bodies directly to internal models. Require a separate, admin-only, re-authorized flow for any role or permission change.',
+  },
+  API_MASS_ASSIGNMENT_FIELD_ACCEPTED: {
+    cwe: 'CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes',
+    owasp: 'OWASP API3:2023 Broken Object Property Level Authorization',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The backend accepted and persisted undocumented fields sent alongside a legitimate write request, confirmed by an independent read-back. An attacker can set internal properties (balances, verification flags, prices) that the client UI never exposes.',
+    developerRemediation:
+      'Allow-list the exact fields each write endpoint accepts server-side instead of binding the full request body to an internal model or entity.',
+  },
+  API_BFLA_CONFIRMED: {
+    cwe: 'CWE-285: Improper Authorization',
+    owasp: 'OWASP API5:2023 Broken Function Level Authorization',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      'A lower-privileged account reached an admin/elevated-function-only endpoint and received real data. Any registered user can reach administrative functionality simply by requesting the right URL.',
+    developerRemediation:
+      "Enforce function-level authorization on every privileged endpoint by checking the authenticated principal's role/permission server-side, independent of any object-level authorization already in place.",
+  },
+  PASSWORD_RESET_USER_ENUMERATION: {
+    cwe: 'CWE-203: Observable Discrepancy',
+    owasp: 'OWASP A07:2021 Identification and Authentication Failures',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N',
+    attackerNarrative:
+      'The password-reset endpoint responds differently depending on whether the submitted email belongs to a real account. An attacker can enumerate the full set of registered customer emails, which then feeds credential-stuffing and phishing campaigns.',
+    developerRemediation:
+      'Always return an identical response (status, body, and approximate timing) regardless of whether the submitted email exists; perform the enumeration-sensitive lookup asynchronously after responding.',
+  },
+  PASSWORD_RESET_HOST_HEADER_INJECTION: {
+    cwe: 'CWE-640: Weak Password Recovery Mechanism for Forgotten Password',
+    owasp: 'OWASP A07:2021 Identification and Authentication Failures',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      "The application builds the password-reset link from the request's Host header. An attacker sends a victim a password-reset request with a spoofed Host header, and the real reset email the victim receives links to an attacker-controlled domain carrying a valid reset token, letting the attacker take over the account.",
+    developerRemediation:
+      'Build every reset/verification link from a fixed, server-side-configured base URL. Never derive it from the incoming Host or X-Forwarded-Host request header.',
+  },
+  PASSWORD_RESET_TOKEN_WEAK_FORMAT: {
+    cwe: 'CWE-640: Weak Password Recovery Mechanism for Forgotten Password',
+    owasp: 'OWASP A07:2021 Identification and Authentication Failures',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The reset token is short and/or numerically sequential. An attacker who knows (or enumerates, see above) a victim email can brute-force or guess a valid reset token and take over the account without ever receiving the reset email.',
+    developerRemediation:
+      'Use a cryptographically random reset token of at least 128 bits of entropy, never return it in an API response body, and invalidate it after a short expiry or first use.',
+  },
   BROWSER_SENSITIVE_STORAGE_KEYS: {
     cwe: 'CWE-922: Insecure Storage of Sensitive Information',
     owasp: 'OWASP A05:2021 Security Misconfiguration',

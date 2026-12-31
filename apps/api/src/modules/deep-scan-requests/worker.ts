@@ -19,6 +19,13 @@ import { generateExecutiveNarrative } from './report-narrative';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
 import { runSafeSsrfCallbackAssessment } from './ssrf-callback';
+import { runSafeCsrfAssessment } from './csrf-active';
+import { runSafeOpenRedirectAssessment } from './open-redirect-active';
+import { runSafeInjectionProbesAssessment } from './injection-probes';
+import { runSafeXxeAssessment } from './xxe-probe';
+import { runSafeFileUploadAssessment } from './file-upload-probe';
+import { runMutatingAuthorizationChecks } from './mutating-authz-tests';
+import { runPasswordResetChecks } from './password-reset-checks';
 import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
@@ -475,6 +482,126 @@ export function startDeepScanWorker(): () => Promise<void> {
           moduleStatuses.push({ module: 'SSRF_CALLBACK_SAFE', label: 'SSRF Callback Verification', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
 
+        // 4b. Active CSRF Token-Binding Verification
+        if (approvedModules.has('CSRF_ACTIVE_SAFE')) {
+          try {
+            const csrf = await runSafeCsrfAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...csrf.findings);
+            summaries.push(csrf.summary);
+            scopeNotes.push(csrf.scopeNote);
+            testedParameters += csrf.testedParameters;
+            requestsSent += csrf.requestsSent;
+            tested.push(...csrf.tested);
+            moduleStatuses.push({ module: 'CSRF_ACTIVE_SAFE', label: 'Active CSRF Token-Binding Verification', status: 'COMPLETED', summary: csrf.summary, findingCount: csrf.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'CSRF checks failed';
+            moduleStatuses.push({ module: 'CSRF_ACTIVE_SAFE', label: 'Active CSRF Token-Binding Verification', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'CSRF_ACTIVE_SAFE', label: 'Active CSRF Token-Binding Verification', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4c. Active Open Redirect Confirmation
+        if (approvedModules.has('OPEN_REDIRECT_ACTIVE_SAFE')) {
+          try {
+            const redirectRes = await runSafeOpenRedirectAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...redirectRes.findings);
+            summaries.push(redirectRes.summary);
+            scopeNotes.push(redirectRes.scopeNote);
+            testedParameters += redirectRes.testedParameters;
+            requestsSent += redirectRes.requestsSent;
+            tested.push(...redirectRes.tested);
+            moduleStatuses.push({ module: 'OPEN_REDIRECT_ACTIVE_SAFE', label: 'Active Open Redirect Confirmation', status: 'COMPLETED', summary: redirectRes.summary, findingCount: redirectRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Open redirect checks failed';
+            moduleStatuses.push({ module: 'OPEN_REDIRECT_ACTIVE_SAFE', label: 'Active Open Redirect Confirmation', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'OPEN_REDIRECT_ACTIVE_SAFE', label: 'Active Open Redirect Confirmation', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4d. Template & Command Injection Probes
+        if (approvedModules.has('INJECTION_PROBES_SAFE')) {
+          try {
+            const injectionRes = await runSafeInjectionProbesAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...injectionRes.findings);
+            summaries.push(injectionRes.summary);
+            scopeNotes.push(injectionRes.scopeNote);
+            testedParameters += injectionRes.testedParameters;
+            requestsSent += injectionRes.requestsSent;
+            tested.push(...injectionRes.tested);
+            moduleStatuses.push({ module: 'INJECTION_PROBES_SAFE', label: 'Template & Command Injection Probes', status: 'COMPLETED', summary: injectionRes.summary, findingCount: injectionRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Injection probes failed';
+            moduleStatuses.push({ module: 'INJECTION_PROBES_SAFE', label: 'Template & Command Injection Probes', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'INJECTION_PROBES_SAFE', label: 'Template & Command Injection Probes', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4e. Out-of-Band XXE Verification
+        if (approvedModules.has('XXE_PROBE_SAFE')) {
+          const xxeCallbackBaseUrl = config().SSRF_CALLBACK_BASE_URL;
+          if (!xxeCallbackBaseUrl) {
+            moduleStatuses.push({
+              module: 'XXE_PROBE_SAFE',
+              label: 'Out-of-Band XXE Verification',
+              status: 'CONFIGURATION_MISSING',
+              summary: 'SSRF_CALLBACK_BASE_URL is not configured in environment variables.',
+              findingCount: 0,
+            });
+          } else {
+            try {
+              const xxeRes = await runSafeXxeAssessment(
+                request.websiteUrl,
+                approvedScope,
+                xxeCallbackBaseUrl,
+                job.organizationId,
+                job.requestId,
+                [...discoveredApiSet],
+              );
+              rawFindings.push(...xxeRes.findings);
+              summaries.push(xxeRes.summary);
+              scopeNotes.push(xxeRes.scopeNote);
+              testedParameters += xxeRes.testedParameters;
+              requestsSent += xxeRes.requestsSent;
+              tested.push(...xxeRes.tested);
+              if (xxeRes.callbackId) callbackIds.push(xxeRes.callbackId);
+              moduleStatuses.push({
+                module: 'XXE_PROBE_SAFE',
+                label: 'Out-of-Band XXE Verification',
+                status: xxeRes.callbackReceived ? 'COMPLETED' : 'NOT_VERIFIED',
+                summary: xxeRes.summary,
+                findingCount: xxeRes.findings.length,
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message.slice(0, 240) : 'XXE callback check failed';
+              moduleStatuses.push({ module: 'XXE_PROBE_SAFE', label: 'Out-of-Band XXE Verification', status: 'ERROR', summary: msg, findingCount: 0 });
+            }
+          }
+        } else {
+          moduleStatuses.push({ module: 'XXE_PROBE_SAFE', label: 'Out-of-Band XXE Verification', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        // 4f. Insecure File Upload Probe
+        if (approvedModules.has('FILE_UPLOAD_PROBE_SAFE')) {
+          try {
+            const uploadRes = await runSafeFileUploadAssessment(request.websiteUrl, approvedScope);
+            rawFindings.push(...uploadRes.findings);
+            summaries.push(uploadRes.summary);
+            scopeNotes.push(uploadRes.scopeNote);
+            testedParameters += uploadRes.testedParameters;
+            requestsSent += uploadRes.requestsSent;
+            tested.push(...uploadRes.tested);
+            moduleStatuses.push({ module: 'FILE_UPLOAD_PROBE_SAFE', label: 'Insecure File Upload Probe', status: 'COMPLETED', summary: uploadRes.summary, findingCount: uploadRes.findings.length });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'File upload probe failed';
+            moduleStatuses.push({ module: 'FILE_UPLOAD_PROBE_SAFE', label: 'Insecure File Upload Probe', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'FILE_UPLOAD_PROBE_SAFE', label: 'Insecure File Upload Probe', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
         // 5. API Authentication / IDOR Review
         if (approvedModules.has('API_SECURITY')) {
           if (!securityConfig?.apiAuthzConfigured || !securityConfig.apiAuthzConfigEnc) {
@@ -571,6 +698,72 @@ export function startDeepScanWorker(): () => Promise<void> {
                     tokenCapabilities = capRes.capabilities;
                   } catch { /* capability sweep is best-effort; authz result already recorded */ }
                 }
+
+                // Mutating authorization-boundary tests: cross-tenant BOLA
+                // write, mass assignment, privilege escalation, BFLA.
+                // State-changing, so this only ever runs when BOTH the
+                // MUTATING_AUTHZ_TESTS module tag AND the separate,
+                // dedicated mutatingAuthzTestsAuthorized confirmation are
+                // present — same two-flag gating as PAYMENT_ACTIVE_TAMPERING.
+                if (approvedModules.has('MUTATING_AUTHZ_TESTS')) {
+                  try {
+                    const mutRes = await runMutatingAuthorizationChecks({
+                      baseUrl: request.websiteUrl,
+                      approvedScope,
+                      ownerResourcePath,
+                      crossTenantResourcePath: crossTenantResourcePath || ownerResourcePath,
+                      authConfig: apiCfg,
+                      mutatingAuthzTestsAuthorized: Boolean(securityConfig?.mutatingAuthzTestsAuthorized),
+                    });
+                    rawFindings.push(...mutRes.findings);
+                    summaries.push(mutRes.summary);
+                    scopeNotes.push(mutRes.scopeNote);
+                    requestsSent += mutRes.requestsSent;
+                    moduleStatuses.push({
+                      module: 'MUTATING_AUTHZ_TESTS',
+                      label: 'Mutating Authorization Boundary Tests',
+                      status: securityConfig?.mutatingAuthzTestsAuthorized ? 'COMPLETED' : 'NOT_TESTED',
+                      summary: mutRes.summary,
+                      findingCount: mutRes.findings.length,
+                    });
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message.slice(0, 240) : 'Mutating authorization checks failed';
+                    const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+                    moduleStatuses.push({ module: 'MUTATING_AUTHZ_TESTS', label: 'Mutating Authorization Boundary Tests', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+                  }
+                } else {
+                  moduleStatuses.push({ module: 'MUTATING_AUTHZ_TESTS', label: 'Mutating Authorization Boundary Tests', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+                }
+
+                // Password-reset flow checks: SAFE_ACTIVE, only ever
+                // requests a reset token/email against the synthetic
+                // Account A email or a deliberately nonexistent address.
+                if (approvedModules.has('PASSWORD_RESET_CHECKS_SAFE')) {
+                  if (!apiCfg.passwordResetRequestPath) {
+                    moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'CONFIGURATION_MISSING', summary: 'No passwordResetRequestPath configured.', findingCount: 0 });
+                  } else {
+                    try {
+                      const resetRes = await runPasswordResetChecks({
+                        baseUrl: request.websiteUrl,
+                        approvedScope,
+                        passwordResetRequestPath: apiCfg.passwordResetRequestPath,
+                        passwordResetEmailField: apiCfg.passwordResetEmailField,
+                        accountAEmail: apiCfg.accountAEmail,
+                      });
+                      rawFindings.push(...resetRes.findings);
+                      summaries.push(resetRes.summary);
+                      scopeNotes.push(resetRes.scopeNote);
+                      requestsSent += resetRes.requestsSent;
+                      moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'COMPLETED', summary: resetRes.summary, findingCount: resetRes.findings.length });
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message.slice(0, 240) : 'Password-reset checks failed';
+                      moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'FAILED', summary: msg, findingCount: 0 });
+                    }
+                  }
+                } else {
+                  moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+                }
+
                 moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length + capabilityFindingCount });
               }
             } catch (err) {
