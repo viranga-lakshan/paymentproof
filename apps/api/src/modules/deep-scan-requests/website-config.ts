@@ -54,6 +54,17 @@ export type ApiAuthzStoredConfig = {
   couponTestCode?: string;
   /** JSON field name the coupon-apply endpoint expects for the code. Defaults to "couponCode". */
   couponCodeFieldName?: string;
+  // --- GraphQL authorization-boundary tests (via Account A/B synthetic identities) ---
+  /** The GraphQL endpoint to run authorization-boundary checks against (e.g. "/graphql"). Required to run API_GRAPHQL_AUTHZ_TESTS; never auto-discovered for this check. */
+  graphqlEndpointPath?: string;
+  /** An admin-supplied GraphQL query or mutation body that targets a resource owned by Account B, executed using Account A's session to test cross-tenant BOLA. Never guessed/generated. */
+  graphqlCrossTenantOperation?: string;
+  /** Set true if graphqlCrossTenantOperation is a mutation (state-changing). Requires mutatingAuthzTestsAuthorized in addition to the API_GRAPHQL_AUTHZ_TESTS tag. */
+  graphqlCrossTenantOperationIsMutation?: boolean;
+  /** An admin-supplied GraphQL query or mutation body that should only be reachable by an elevated role, executed using Account B's (lower-privileged) session to test BFLA. Never guessed/generated. */
+  graphqlAdminOperation?: string;
+  /** Set true if graphqlAdminOperation is a mutation. Requires mutatingAuthzTestsAuthorized in addition to the API_GRAPHQL_AUTHZ_TESTS tag. */
+  graphqlAdminOperationIsMutation?: boolean;
 };
 
 export type DbMetadataStoredConfig = {
@@ -144,6 +155,11 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
         couponApplyPath: dec.couponApplyPath ?? null,
         couponTestCode: dec.couponTestCode ?? null,
         couponCodeFieldName: dec.couponCodeFieldName ?? null,
+        graphqlEndpointPath: dec.graphqlEndpointPath ?? null,
+        graphqlCrossTenantOperation: dec.graphqlCrossTenantOperation ?? null,
+        graphqlCrossTenantOperationIsMutation: Boolean(dec.graphqlCrossTenantOperationIsMutation),
+        graphqlAdminOperation: dec.graphqlAdminOperation ?? null,
+        graphqlAdminOperationIsMutation: Boolean(dec.graphqlAdminOperationIsMutation),
       };
     } catch {
       apiMasked = { configured: false, error: 'Stored credential envelope could not be read' };

@@ -133,6 +133,59 @@ export function classifyProductionRequest(
         method: upperMethod,
       };
     }
+    if (upperMethod === 'POST' && options.purpose === 'graphql_authz_query_test') {
+      // Admin-supplied, read-only GraphQL query used to test cross-tenant
+      // object/function-level authorization via the synthetic Account A/B
+      // test identities. Restricted to the configured GraphQL endpoint path.
+      if (!isGraphqlPath) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'GraphQL authorization-boundary query test is restricted to a configured GraphQL endpoint path.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'SAFE_READ',
+        allowed: true,
+        reason: 'Bounded, read-only, admin-supplied GraphQL query used to test authorization boundaries via the synthetic Account A/B test identities.',
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
+    if (upperMethod === 'POST' && options.purpose === 'authorized_graphql_mutating_authz_test') {
+      // Reuses the same two-flag authorization as mutating-authz-tests.ts
+      // (API_GRAPHQL_AUTHZ_TESTS tag + mutatingAuthzTestsAuthorized), same
+      // risk class. Hard floor, independent of authorization: never allowed
+      // if the path also carries checkout/payment/webhook/order-finalization
+      // keywords, and only ever against the configured GraphQL endpoint.
+      if (PAYMENT_OR_STATE_KEYWORDS.test(combined) || BLOCKED_PATH_OR_QUERY.test(combined)) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Mutating GraphQL authorization tests are never permitted against checkout, payment, webhook, refund or order-finalization endpoints, regardless of authorization.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      if (!isGraphqlPath) {
+        return {
+          classification: 'BLOCKED_IN_PRODUCTION',
+          allowed: false,
+          reason: 'Mutating GraphQL authorization test is restricted to a configured GraphQL endpoint path.',
+          endpoint: pathname,
+          method: upperMethod,
+        };
+      }
+      return {
+        classification: 'AUTHORIZED_MUTATING_AUTHZ_TEST',
+        allowed: true,
+        reason: 'Admin-approved API_GRAPHQL_AUTHZ_TESTS module with explicit per-website non-production authorization for an admin-supplied mutating GraphQL operation; sent only against the synthetic Account A/B test identities.',
+        endpoint: pathname,
+        method: upperMethod,
+      };
+    }
     if (upperMethod === 'POST' && options.purpose === 'authorized_staging_cart_tampering') {
       // Hard floor, independent of any caller-supplied authorization: never
       // treated as allowed if the path touches checkout/payment/webhook/order

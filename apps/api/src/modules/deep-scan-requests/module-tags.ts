@@ -84,4 +84,19 @@ export const IMPLEMENTED_DEEP_SCAN_MODULES: readonly string[] = [
   // activeTamperingAuthorized confirmation). See race-condition-tests.ts and
   // production-safety-guard.ts's 'authorized_race_condition_test' purpose.
   'PAYMENT_RACE_CONDITION_TEST',
+  // GraphQL authorization-boundary tests (cross-tenant BOLA + BFLA) via the
+  // synthetic Account A/B test identities, using admin-supplied GraphQL
+  // operation bodies (never guessed/generated). A read-only (query)
+  // operation runs as a SAFE_ACTIVE check; an operation the admin flags as a
+  // mutation only ever runs when mutatingAuthzTestsAuthorized is also true
+  // (same two-flag gating as MUTATING_AUTHZ_TESTS). See
+  // graphql-authz-tests.ts and production-safety-guard.ts's
+  // 'graphql_authz_query_test' / 'authorized_graphql_mutating_authz_test'
+  // purposes.
+  'API_GRAPHQL_AUTHZ_TESTS',
+  // Bounded (fixed, non-configurable, 12-request) GET burst against at most
+  // 2 discovered endpoints to observe whether 429/Retry-After throttling
+  // kicks in, each followed by a backoff pause. A behavior observation, not
+  // a load test. See api-rate-limit-probe.ts.
+  'API_RATE_LIMIT_PROBE_SAFE',
 ];

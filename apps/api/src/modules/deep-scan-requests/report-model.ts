@@ -385,6 +385,71 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       "Enforce function-level authorization on every privileged endpoint by checking the authenticated principal's role/permission server-side, independent of any object-level authorization already in place.",
   },
+  GRAPHQL_CROSS_TENANT_OBJECT_ACCESS: {
+    cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key',
+    owasp: 'OWASP API1:2023 Broken Object Level Authorization',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      "An authorized account executed a GraphQL query or mutation targeting another tenant's resource and received a non-null data payload with no errors. An attacker with any account can read or modify other customers' data by changing the identifying argument in a GraphQL operation.",
+    developerRemediation:
+      'Enforce object-level authorization inside every GraphQL resolver, verifying the authenticated principal owns the requested resource server-side, independent of how the client supplied the identifying argument.',
+  },
+  GRAPHQL_CROSS_TENANT_ACCESS_POTENTIAL: {
+    cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key',
+    owasp: 'OWASP API1:2023 Broken Object Level Authorization',
+    attackerNarrative:
+      'A cross-tenant GraphQL operation returned a non-null data payload alongside an errors array, making the result ambiguous between a genuine authorization bypass and an unrelated partial field failure.',
+    developerRemediation:
+      'Manually inspect the response: if the non-null data genuinely belongs to the other tenant, treat this as a confirmed cross-tenant authorization bypass and remediate the resolver.',
+  },
+  GRAPHQL_BFLA_CONFIRMED: {
+    cwe: 'CWE-285: Improper Authorization',
+    owasp: 'OWASP API5:2023 Broken Function Level Authorization',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      'A lower-privileged account executed an admin/elevated-function-only GraphQL operation and received real data. Any registered user can reach administrative functionality through the GraphQL API simply by sending the right operation.',
+    developerRemediation:
+      "Enforce function-level authorization inside the resolver by checking the authenticated principal's role/permission server-side before executing any admin/elevated operation.",
+  },
+  GRAPHQL_BFLA_POTENTIAL: {
+    cwe: 'CWE-285: Improper Authorization',
+    owasp: 'OWASP API5:2023 Broken Function Level Authorization',
+    attackerNarrative:
+      'An admin-only GraphQL operation returned a non-null data payload alongside an errors array when executed by a lower-privileged account, making the result ambiguous.',
+    developerRemediation:
+      'Manually inspect the response to determine whether the returned data reflects a genuine function-level authorization bypass.',
+  },
+  GRAPHQL_MUTATING_CHECK_NOT_AUTHORIZED: {
+    cwe: 'CWE-285: Improper Authorization',
+    owasp: 'OWASP API5:2023 Broken Function Level Authorization',
+    attackerNarrative:
+      'No attack was attempted; the configured GraphQL operation is a mutation and mutating authorization-boundary checks were not authorized for this website.',
+    developerRemediation:
+      'No action required unless mutating GraphQL authorization checks are intentionally desired; grant mutatingAuthzTestsAuthorized in a non-production environment to enable them.',
+  },
+  GRAPHQL_AUTHZ_OPERATION_MISSING: {
+    cwe: 'CWE-285: Improper Authorization',
+    owasp: 'OWASP API5:2023 Broken Function Level Authorization',
+    attackerNarrative:
+      'No attack was attempted; no admin-supplied GraphQL operation was configured for this authorization-boundary check.',
+    developerRemediation:
+      'Configure an admin-supplied GraphQL operation to enable this check; this assessment never guesses or generates a GraphQL query/mutation body.',
+  },
+  API_NO_RATE_LIMITING_OBSERVED: {
+    cwe: 'CWE-307: Improper Restriction of Excessive Authentication Attempts',
+    owasp: 'OWASP API4:2023 Unrestricted Resource Consumption',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N',
+    attackerNarrative:
+      'A bounded burst of requests to a sensitive endpoint (login, account, or similar) produced no 429 or Retry-After signal. Without rate limiting, an attacker can attempt credential stuffing, enumeration, or scraping at high volume.',
+    developerRemediation:
+      'Apply rate limiting to authentication, account, and other sensitive endpoints, confirming the limit activates well below a level that would affect legitimate users.',
+  },
+  API_RATE_LIMITING_OBSERVED: {
+    cwe: 'CWE-307: Improper Restriction of Excessive Authentication Attempts',
+    owasp: 'OWASP API4:2023 Unrestricted Resource Consumption',
+    attackerNarrative: 'No attack was successful; a bounded request burst triggered a 429 response or Retry-After header, indicating rate limiting is active.',
+    developerRemediation: 'No action required for this endpoint; rate limiting is functioning.',
+  },
   PASSWORD_RESET_USER_ENUMERATION: {
     cwe: 'CWE-203: Observable Discrepancy',
     owasp: 'OWASP A07:2021 Identification and Authentication Failures',

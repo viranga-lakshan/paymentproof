@@ -33,6 +33,8 @@ type MaskedConfig = {
   webhookSecurityTestsEnabled?: boolean;
   couponAbuseTestEnabled?: boolean;
   raceConditionTestEnabled?: boolean;
+  graphqlAuthzTestsEnabled?: boolean;
+  rateLimitProbeEnabled?: boolean;
   approvedScope: string[];
   dbConnectionTimeoutMs: number;
   ssrfCallbackServiceConfigured: boolean;
@@ -66,6 +68,11 @@ type MaskedConfig = {
     couponApplyPath?: string | null;
     couponTestCode?: string | null;
     couponCodeFieldName?: string | null;
+    graphqlEndpointPath?: string | null;
+    graphqlCrossTenantOperation?: string | null;
+    graphqlCrossTenantOperationIsMutation?: boolean;
+    graphqlAdminOperation?: string | null;
+    graphqlAdminOperationIsMutation?: boolean;
   };
   dbMetadata: {
     configured: boolean;
@@ -248,6 +255,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [webhookSecurityTestsEnabled, setWebhookSecurityTestsEnabled] = React.useState(cfg?.webhookSecurityTestsEnabled ?? false);
   const [couponAbuseTestEnabled, setCouponAbuseTestEnabled] = React.useState(cfg?.couponAbuseTestEnabled ?? false);
   const [raceConditionTestEnabled, setRaceConditionTestEnabled] = React.useState(cfg?.raceConditionTestEnabled ?? false);
+  const [graphqlAuthzTestsEnabled, setGraphqlAuthzTestsEnabled] = React.useState(cfg?.graphqlAuthzTestsEnabled ?? false);
+  const [rateLimitProbeEnabled, setRateLimitProbeEnabled] = React.useState(cfg?.rateLimitProbeEnabled ?? false);
   const [approvedScopeText, setApprovedScopeText] = React.useState((cfg?.approvedScope ?? [item.websiteHost]).join(', '));
   const [dbTimeoutMs, setDbTimeoutMs] = React.useState(cfg?.dbConnectionTimeoutMs ?? 5000);
   const [editCompanyName, setEditCompanyName] = React.useState(item.companyName);
@@ -289,6 +298,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
   const [couponApplyPath, setCouponApplyPath] = React.useState(cfg?.apiAuthz.couponApplyPath ?? '');
   const [couponTestCode, setCouponTestCode] = React.useState(cfg?.apiAuthz.couponTestCode ?? '');
   const [couponCodeFieldName, setCouponCodeFieldName] = React.useState(cfg?.apiAuthz.couponCodeFieldName ?? '');
+  const [graphqlEndpointPath, setGraphqlEndpointPath] = React.useState(cfg?.apiAuthz.graphqlEndpointPath ?? '');
+  const [graphqlCrossTenantOperation, setGraphqlCrossTenantOperation] = React.useState(cfg?.apiAuthz.graphqlCrossTenantOperation ?? '');
+  const [graphqlCrossTenantOperationIsMutation, setGraphqlCrossTenantOperationIsMutation] = React.useState(cfg?.apiAuthz.graphqlCrossTenantOperationIsMutation ?? false);
+  const [graphqlAdminOperation, setGraphqlAdminOperation] = React.useState(cfg?.apiAuthz.graphqlAdminOperation ?? '');
+  const [graphqlAdminOperationIsMutation, setGraphqlAdminOperationIsMutation] = React.useState(cfg?.apiAuthz.graphqlAdminOperationIsMutation ?? false);
 
   const [dbConnectionString, setDbConnectionString] = React.useState('');
   const [showSecrets, setShowSecrets] = React.useState(true);
@@ -317,6 +331,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
     setWebhookSecurityTestsEnabled(cfg.webhookSecurityTestsEnabled ?? false);
     setCouponAbuseTestEnabled(cfg.couponAbuseTestEnabled ?? false);
     setRaceConditionTestEnabled(cfg.raceConditionTestEnabled ?? false);
+    setGraphqlAuthzTestsEnabled(cfg.graphqlAuthzTestsEnabled ?? false);
+    setRateLimitProbeEnabled(cfg.rateLimitProbeEnabled ?? false);
     setApprovedScopeText((cfg.approvedScope ?? [item.websiteHost]).join(', '));
     setDbTimeoutMs(cfg.dbConnectionTimeoutMs ?? 5000);
     if (cfg.apiAuthz.configured) {
@@ -350,6 +366,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
       setCouponApplyPath(cfg.apiAuthz.couponApplyPath ?? '');
       setCouponTestCode(cfg.apiAuthz.couponTestCode ?? '');
       setCouponCodeFieldName(cfg.apiAuthz.couponCodeFieldName ?? '');
+      setGraphqlEndpointPath(cfg.apiAuthz.graphqlEndpointPath ?? '');
+      setGraphqlCrossTenantOperation(cfg.apiAuthz.graphqlCrossTenantOperation ?? '');
+      setGraphqlCrossTenantOperationIsMutation(cfg.apiAuthz.graphqlCrossTenantOperationIsMutation ?? false);
+      setGraphqlAdminOperation(cfg.apiAuthz.graphqlAdminOperation ?? '');
+      setGraphqlAdminOperationIsMutation(cfg.apiAuthz.graphqlAdminOperationIsMutation ?? false);
     }
   }, [cfg, item.websiteHost]);
 
@@ -393,6 +414,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           webhookSecurityTestsEnabled,
           couponAbuseTestEnabled,
           raceConditionTestEnabled,
+          graphqlAuthzTestsEnabled,
+          rateLimitProbeEnabled,
           approvedScope: approvedScopeText.split(',').map((s) => s.trim()).filter(Boolean),
           dbConnectionTimeoutMs: dbTimeoutMs,
           companyName: editCompanyName.trim() || undefined,
@@ -453,6 +476,11 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           couponApplyPath: couponApplyPath.trim() || undefined,
           couponTestCode: couponTestCode.trim() || undefined,
           couponCodeFieldName: couponCodeFieldName.trim() || undefined,
+          graphqlEndpointPath: graphqlEndpointPath.trim() || undefined,
+          graphqlCrossTenantOperation: graphqlCrossTenantOperation.trim() || undefined,
+          graphqlCrossTenantOperationIsMutation,
+          graphqlAdminOperation: graphqlAdminOperation.trim() || undefined,
+          graphqlAdminOperationIsMutation,
           ...(authType === 'SESSION_LOGIN'
             ? {
                 loginPath: loginPath.trim() || undefined,
@@ -597,6 +625,8 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={webhookSecurityTestsEnabled} onChange={(e) => setWebhookSecurityTestsEnabled(e.target.checked)} /> Webhook Signature &amp; Replay Tests</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={couponAbuseTestEnabled} onChange={(e) => setCouponAbuseTestEnabled(e.target.checked)} /> Coupon Double-Redemption Test</label>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={raceConditionTestEnabled} onChange={(e) => setRaceConditionTestEnabled(e.target.checked)} /> Coupon Race-Condition Test</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={graphqlAuthzTestsEnabled} onChange={(e) => setGraphqlAuthzTestsEnabled(e.target.checked)} /> GraphQL Authorization Boundary Tests (BOLA/BFLA)</label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={rateLimitProbeEnabled} onChange={(e) => setRateLimitProbeEnabled(e.target.checked)} /> API Rate-Limit Probe (bounded, non-DoS)</label>
           </div>
           <div className="space-y-1 rounded-md border border-amber-600/40 bg-amber-950/20 p-2">
             <label className="flex items-center gap-2 text-xs font-medium text-amber-200">
@@ -620,7 +650,9 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
               State-changing. Only enable this if you have personally confirmed, with the website owner, that <strong>{item.websiteHost}</strong> is a
               non-production environment and that cross-tenant write, mass-assignment, privilege-escalation and BFLA probes against the Account A/B
               test identities are authorized here. Requires the MUTATING_AUTHZ_TESTS tag above plus a configured canary field name below. Checkout,
-              payment, webhook, refund and order-finalization paths remain hard-blocked regardless of this setting.
+              payment, webhook, refund and order-finalization paths remain hard-blocked regardless of this setting. This same confirmation also gates
+              any GraphQL operation below that is flagged as a mutation (GraphQL Authorization Boundary Tests tag); read-only GraphQL query operations
+              do not require it.
             </p>
           </div>
           <div className="grid gap-2 md:grid-cols-2">
@@ -852,6 +884,30 @@ function AdminSecurityConfigPanel({ item, onUpdated }: { item: ReviewItem; onUpd
           <Field id={`${item.id}-custom-headers`} label="Custom API headers (optional, one per line: Header-Name: value)">
             <Textarea rows={2} placeholder={'x-gctx-request-origin-locale: en-US\nx-gctx-request-origin-region-id: 10'} value={customHeadersText} onChange={(e) => setCustomHeadersText(e.target.value)} />
           </Field>
+          <div className="space-y-2 rounded-md border border-border/70 bg-card/40 p-2.5">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">GraphQL Authorization Boundary Tests</h4>
+            <p className="text-[11px] text-muted">
+              Operations below are sent to the target verbatim — nothing here is guessed or generated. A query operation runs as a SAFE_ACTIVE check;
+              an operation flagged as a mutation also requires the &quot;Mutating Authorization Tests Authorized&quot; confirmation above.
+            </p>
+            <Field id={`${item.id}-gql-endpoint`} label="GraphQL endpoint (required for GraphQL Authorization Boundary Tests)">
+              <Input placeholder="e.g. /graphql" value={graphqlEndpointPath} onChange={(e) => setGraphqlEndpointPath(e.target.value)} />
+            </Field>
+            <Field id={`${item.id}-gql-cross-op`} label="Cross-tenant operation (BOLA): runs as Account A, targeting a resource owned by Account B">
+              <Textarea rows={2} placeholder={'query { order(id: "ACCOUNT_B_ORDER_ID") { id total } }'} value={graphqlCrossTenantOperation} onChange={(e) => setGraphqlCrossTenantOperation(e.target.value)} />
+            </Field>
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={graphqlCrossTenantOperationIsMutation} onChange={(e) => setGraphqlCrossTenantOperationIsMutation(e.target.checked)} />
+              Cross-tenant operation above is a mutation (state-changing)
+            </label>
+            <Field id={`${item.id}-gql-admin-op`} label="Admin/elevated-only operation (BFLA): runs as Account B (lower-privileged)">
+              <Textarea rows={2} placeholder={'query { adminUserList { id email } }'} value={graphqlAdminOperation} onChange={(e) => setGraphqlAdminOperation(e.target.value)} />
+            </Field>
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={graphqlAdminOperationIsMutation} onChange={(e) => setGraphqlAdminOperationIsMutation(e.target.checked)} />
+              Admin-only operation above is a mutation (state-changing)
+            </label>
+          </div>
           <div className="flex flex-wrap justify-end gap-2">
             {cfg?.apiAuthz.configured && (
               <>

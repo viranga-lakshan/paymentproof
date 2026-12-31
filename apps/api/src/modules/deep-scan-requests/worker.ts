@@ -29,6 +29,8 @@ import { runPasswordResetChecks } from './password-reset-checks';
 import { runWebhookSecurityTests } from './webhook-security-tests';
 import { runCouponAbuseTest } from './coupon-abuse-test';
 import { runRaceConditionTests } from './race-condition-tests';
+import { runGraphqlAuthorizationChecks } from './graphql-authz-tests';
+import { runApiRateLimitProbe } from './api-rate-limit-probe';
 import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
@@ -352,6 +354,39 @@ export function startDeepScanWorker(): () => Promise<void> {
             summary: msg,
             findingCount: 0,
           });
+        }
+
+        // 1b2. Bounded API rate-limit probe: fixed-size GET burst against at
+        // most 2 discovered endpoints, observing 429/Retry-After behavior.
+        // Never a load test; a backoff pause follows every probed endpoint.
+        if (approvedModules.has('API_RATE_LIMIT_PROBE_SAFE')) {
+          try {
+            const rateLimitPolicy = {
+              allowedHostPatterns: approvedScope,
+              allowPrivateNetworks: isLabHostAllowed(new URL(request.websiteUrl).hostname),
+            };
+            const rateLimitRes = await runApiRateLimitProbe({
+              targetUrl: request.websiteUrl,
+              policy: rateLimitPolicy,
+              candidateEndpoints: [...discoveredApiSet],
+            });
+            rawFindings.push(...rateLimitRes.findings);
+            summaries.push(rateLimitRes.summary);
+            scopeNotes.push(rateLimitRes.scopeNote);
+            requestsSent += rateLimitRes.requestsSent;
+            moduleStatuses.push({
+              module: 'API_RATE_LIMIT_PROBE_SAFE',
+              label: 'API Rate-Limit Probe',
+              status: rateLimitRes.tested.length > 0 ? 'COMPLETED' : 'NOT_TESTED',
+              summary: rateLimitRes.summary,
+              findingCount: rateLimitRes.findings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'API rate-limit probe failed';
+            moduleStatuses.push({ module: 'API_RATE_LIMIT_PROBE_SAFE', label: 'API Rate-Limit Probe', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'API_RATE_LIMIT_PROBE_SAFE', label: 'API Rate-Limit Probe', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
 
         // 1c. Payment & Price Integrity Assessment (production-safe payment/checkout
@@ -863,6 +898,39 @@ export function startDeepScanWorker(): () => Promise<void> {
                   }
                 } else {
                   moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+                }
+
+                // GraphQL authorization-boundary tests: cross-tenant BOLA +
+                // BFLA via Account A/B, using admin-supplied GraphQL
+                // operation bodies. A read-only (query) operation is
+                // SAFE_ACTIVE; a mutation-flagged operation additionally
+                // requires mutatingAuthzTestsAuthorized, same two-flag
+                // gating as MUTATING_AUTHZ_TESTS.
+                if (approvedModules.has('API_GRAPHQL_AUTHZ_TESTS')) {
+                  if (!apiCfg.graphqlEndpointPath) {
+                    moduleStatuses.push({ module: 'API_GRAPHQL_AUTHZ_TESTS', label: 'GraphQL Authorization Boundary Tests', status: 'CONFIGURATION_MISSING', summary: 'No graphqlEndpointPath configured.', findingCount: 0 });
+                  } else {
+                    try {
+                      const gqlAuthzRes = await runGraphqlAuthorizationChecks({
+                        baseUrl: request.websiteUrl,
+                        approvedScope,
+                        graphqlEndpointPath: apiCfg.graphqlEndpointPath,
+                        authConfig: apiCfg,
+                        mutatingAuthzTestsAuthorized: Boolean(securityConfig?.mutatingAuthzTestsAuthorized),
+                      });
+                      rawFindings.push(...gqlAuthzRes.findings);
+                      summaries.push(gqlAuthzRes.summary);
+                      scopeNotes.push(gqlAuthzRes.scopeNote);
+                      requestsSent += gqlAuthzRes.requestsSent;
+                      moduleStatuses.push({ module: 'API_GRAPHQL_AUTHZ_TESTS', label: 'GraphQL Authorization Boundary Tests', status: 'COMPLETED', summary: gqlAuthzRes.summary, findingCount: gqlAuthzRes.findings.length });
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message.slice(0, 240) : 'GraphQL authorization checks failed';
+                      const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+                      moduleStatuses.push({ module: 'API_GRAPHQL_AUTHZ_TESTS', label: 'GraphQL Authorization Boundary Tests', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+                    }
+                  }
+                } else {
+                  moduleStatuses.push({ module: 'API_GRAPHQL_AUTHZ_TESTS', label: 'GraphQL Authorization Boundary Tests', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
                 }
 
                 moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length + capabilityFindingCount });
