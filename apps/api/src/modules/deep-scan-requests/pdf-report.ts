@@ -127,6 +127,8 @@ export interface AssessmentReportInput {
   status: string;
   summary: string;
   scopeNote: string;
+  /** Most intrusive tier the scan was permitted to perform (safety constraint #3). */
+  runMode?: 'PASSIVE' | 'SAFE_ACTIVE' | 'FULL';
   moduleStatuses?: Array<{ module: string; label?: string; status: string; summary?: string; findingCount?: number }>;
   apiGraphqlAssessment?: {
     discoveryStats?: { totalEndpoints?: number; restEndpoints?: number; graphqlEndpoints?: number; openApiSpecsFound?: number; publicDocsFound?: number; deprecatedVersionsFound?: number };
@@ -195,7 +197,7 @@ export function buildReportHtml(input: AssessmentReportInput): string {
   const informational = input.findings.filter((f) => !confirmed.includes(f) && !potential.includes(f));
 
   const enrichedAll = input.findings.map(enrichFinding);
-  const reportSummary = buildReportSummary(enrichedAll, { host: input.host, environment: input.paymentAssessment?.testEnvironment });
+  const reportSummary = buildReportSummary(enrichedAll, { host: input.host, environment: input.paymentAssessment?.testEnvironment, runMode: input.runMode });
   const riskColor = RISK_COLOR[reportSummary.riskRating] ?? RISK_COLOR.MEDIUM!;
 
   const sections: string[] = [];
@@ -209,6 +211,7 @@ export function buildReportHtml(input: AssessmentReportInput): string {
       ['Request', esc(input.requestId)],
       ['Run', esc(input.runId)],
       ['Status', statusBadge(input.status)],
+      ...(input.runMode ? [['Run mode', esc(input.runMode)] as [string, string]] : []),
       ['Generated', esc(input.generatedAt.toISOString())],
       ['Findings', `${badge(`Confirmed: ${confirmed.length}`, SEVERITY_COLOR.HIGH)} ${badge(`Potential: ${potential.length}`, SEVERITY_COLOR.MEDIUM)} ${badge(`Informational: ${informational.length}`, SEVERITY_COLOR.INFORMATIONAL)}`],
     ])}

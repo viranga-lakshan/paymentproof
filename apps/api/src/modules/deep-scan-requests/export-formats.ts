@@ -31,7 +31,7 @@ export interface AssessmentJsonReport {
 /** Builds the downloadable JSON export from the same sanitized input the PDF renderer consumes. */
 export function buildAssessmentJsonReport(input: AssessmentReportInput): AssessmentJsonReport {
   const findings = input.findings.map(enrichFinding);
-  const reportSummary = buildReportSummary(findings, { host: input.host, environment: input.paymentAssessment?.testEnvironment });
+  const reportSummary = buildReportSummary(findings, { host: input.host, environment: input.paymentAssessment?.testEnvironment, runMode: input.runMode });
   return {
     requestId: input.requestId,
     runId: input.runId,

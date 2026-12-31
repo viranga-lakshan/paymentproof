@@ -15,6 +15,7 @@ import { runAutomatedBrowserAssessment, type BrowserAssessmentResult } from './b
 import { runDatabaseMetadataReview } from './database-metadata';
 import { runProductionPaymentSecurityAssessment, type PaymentSecurityAssessmentResult } from './payment-security-engine';
 import { buildReportSummary, enrichFinding } from './report-model';
+import { effectiveRunMode } from './run-mode';
 import { generateExecutiveNarrative } from './report-narrative';
 import { runSafeSqlInjectionAssessment } from './sql-injection';
 import { runSafeReflectedXssAssessment } from './xss-reflection';
@@ -1227,7 +1228,8 @@ export function startDeepScanWorker(): () => Promise<void> {
         const enrichedForReport = findings.map(enrichFinding);
         // Surface the per-finding attacker narrative inline (dashboard reads results.findings).
         const findingsWithNarrative = findings.map((f, index) => ({ ...f, attackerNarrative: enrichedForReport[index]!.attackerNarrative }));
-        const reportSummary = buildReportSummary(enrichedForReport, { host: request.websiteHost, environment: paymentAssessment?.testEnvironment });
+        const runMode = effectiveRunMode(request.approvedModules);
+        const reportSummary = buildReportSummary(enrichedForReport, { host: request.websiteHost, environment: paymentAssessment?.testEnvironment, runMode });
         const executiveNarrative = await generateExecutiveNarrative({
           host: request.websiteHost,
           summary: reportSummary,
@@ -1381,6 +1383,7 @@ export function startDeepScanWorker(): () => Promise<void> {
           executiveNarrative,
           riskRating: reportSummary.riskRating,
           postureScore: reportSummary.postureScore,
+          runMode,
           ...(tokenCapabilities.length > 0 ? { tokenCapabilities: tokenCapabilities.slice(0, 25) } : {}),
           ...(browserAssessment ? {
             browserAssessment: {
