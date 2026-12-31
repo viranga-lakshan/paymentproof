@@ -385,6 +385,71 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
     developerRemediation:
       "Enforce function-level authorization on every privileged endpoint by checking the authenticated principal's role/permission server-side, independent of any object-level authorization already in place.",
   },
+  GRAPHQL_CROSS_TENANT_OBJECT_ACCESS: {
+    cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key',
+    owasp: 'OWASP API1:2023 Broken Object Level Authorization',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      "An authorized account executed a GraphQL query or mutation targeting another tenant's resource and received a non-null data payload with no errors. An attacker with any account can read or modify other customers' data by changing the identifying argument in a GraphQL operation.",
+    developerRemediation:
+      'Enforce object-level authorization inside every GraphQL resolver, verifying the authenticated principal owns the requested resource server-side, independent of how the client supplied the identifying argument.',
+  },
+  GRAPHQL_CROSS_TENANT_ACCESS_POTENTIAL: {
+    cwe: 'CWE-639: Authorization Bypass Through User-Controlled Key',
+    owasp: 'OWASP API1:2023 Broken Object Level Authorization',
+    attackerNarrative:
+      'A cross-tenant GraphQL operation returned a non-null data payload alongside an errors array, making the result ambiguous between a genuine authorization bypass and an unrelated partial field failure.',
+    developerRemediation:
+      'Manually inspect the response: if the non-null data genuinely belongs to the other tenant, treat this as a confirmed cross-tenant authorization bypass and remediate the resolver.',
+  },
+  GRAPHQL_BFLA_CONFIRMED: {
+    cwe: 'CWE-285: Improper Authorization',
+    owasp: 'OWASP API5:2023 Broken Function Level Authorization',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N',
+    attackerNarrative:
+      'A lower-privileged account executed an admin/elevated-function-only GraphQL operation and received real data. Any registered user can reach administrative functionality through the GraphQL API simply by sending the right operation.',
+    developerRemediation:
+      "Enforce function-level authorization inside the resolver by checking the authenticated principal's role/permission server-side before executing any admin/elevated operation.",
+  },
+  GRAPHQL_BFLA_POTENTIAL: {
+    cwe: 'CWE-285: Improper Authorization',
+    owasp: 'OWASP API5:2023 Broken Function Level Authorization',
+    attackerNarrative:
+      'An admin-only GraphQL operation returned a non-null data payload alongside an errors array when executed by a lower-privileged account, making the result ambiguous.',
+    developerRemediation:
+      'Manually inspect the response to determine whether the returned data reflects a genuine function-level authorization bypass.',
+  },
+  GRAPHQL_MUTATING_CHECK_NOT_AUTHORIZED: {
+    cwe: 'CWE-285: Improper Authorization',
+    owasp: 'OWASP API5:2023 Broken Function Level Authorization',
+    attackerNarrative:
+      'No attack was attempted; the configured GraphQL operation is a mutation and mutating authorization-boundary checks were not authorized for this website.',
+    developerRemediation:
+      'No action required unless mutating GraphQL authorization checks are intentionally desired; grant mutatingAuthzTestsAuthorized in a non-production environment to enable them.',
+  },
+  GRAPHQL_AUTHZ_OPERATION_MISSING: {
+    cwe: 'CWE-285: Improper Authorization',
+    owasp: 'OWASP API5:2023 Broken Function Level Authorization',
+    attackerNarrative:
+      'No attack was attempted; no admin-supplied GraphQL operation was configured for this authorization-boundary check.',
+    developerRemediation:
+      'Configure an admin-supplied GraphQL operation to enable this check; this assessment never guesses or generates a GraphQL query/mutation body.',
+  },
+  API_NO_RATE_LIMITING_OBSERVED: {
+    cwe: 'CWE-307: Improper Restriction of Excessive Authentication Attempts',
+    owasp: 'OWASP API4:2023 Unrestricted Resource Consumption',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N',
+    attackerNarrative:
+      'A bounded burst of requests to a sensitive endpoint (login, account, or similar) produced no 429 or Retry-After signal. Without rate limiting, an attacker can attempt credential stuffing, enumeration, or scraping at high volume.',
+    developerRemediation:
+      'Apply rate limiting to authentication, account, and other sensitive endpoints, confirming the limit activates well below a level that would affect legitimate users.',
+  },
+  API_RATE_LIMITING_OBSERVED: {
+    cwe: 'CWE-307: Improper Restriction of Excessive Authentication Attempts',
+    owasp: 'OWASP API4:2023 Unrestricted Resource Consumption',
+    attackerNarrative: 'No attack was successful; a bounded request burst triggered a 429 response or Retry-After header, indicating rate limiting is active.',
+    developerRemediation: 'No action required for this endpoint; rate limiting is functioning.',
+  },
   PASSWORD_RESET_USER_ENUMERATION: {
     cwe: 'CWE-203: Observable Discrepancy',
     owasp: 'OWASP A07:2021 Identification and Authentication Failures',
@@ -411,6 +476,59 @@ const FINDING_KB: Record<string, FindingKnowledge> = {
       'The reset token is short and/or numerically sequential. An attacker who knows (or enumerates, see above) a victim email can brute-force or guess a valid reset token and take over the account without ever receiving the reset email.',
     developerRemediation:
       'Use a cryptographically random reset token of at least 128 bits of entropy, never return it in an API response body, and invalidate it after a short expiry or first use.',
+  },
+  WEBHOOK_NO_SIGNATURE_ACCEPTED: {
+    cwe: 'CWE-345: Insufficient Verification of Data Authenticity',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The webhook endpoint accepted a request carrying no signature header at all. Anyone who finds the webhook URL can forge arbitrary payment/order events -- marking orders paid, triggering fulfillment, or issuing refunds -- without ever possessing the provider secret.',
+    developerRemediation:
+      "Reject any webhook request missing its provider's signature header before any business logic runs, returning 400/401 immediately.",
+  },
+  WEBHOOK_INVALID_SIGNATURE_ACCEPTED: {
+    cwe: 'CWE-347: Improper Verification of Cryptographic Signature',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The webhook endpoint accepted a request with a forged signature value instead of rejecting it. The provider signature is the only thing distinguishing a legitimate event from an attacker-crafted one; without real verification, anyone can forge events.',
+    developerRemediation:
+      "Verify the webhook provider's HMAC/signature over the raw request body server-side using a constant-time comparison before processing any event.",
+  },
+  WEBHOOK_REPLAY_ACCEPTED: {
+    cwe: 'CWE-294: Authentication Bypass by Capture-replay',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The same event payload was accepted twice. An attacker who intercepts or guesses one valid webhook call could resend it repeatedly, double-processing a payment confirmation or fulfillment event.',
+    developerRemediation:
+      'Persist processed event IDs and reject duplicates, and reject timestamps outside a short tolerance window, independent of signature validity.',
+  },
+  COUPON_DOUBLE_REDEMPTION_CONFIRMED: {
+    cwe: 'CWE-841: Improper Enforcement of Behavioral Workflow',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'The same coupon/promo code was applied more than once to a single cart. An attacker can stack unlimited discounts onto a single order, or apply a single-use code repeatedly across many orders.',
+    developerRemediation:
+      'Track coupon redemptions per cart/order server-side (not just client UI state) and reject a second application of the same code.',
+  },
+  COUPON_DOUBLE_REDEMPTION_POTENTIAL: {
+    cwe: 'CWE-841: Improper Enforcement of Behavioral Workflow',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    attackerNarrative:
+      'Reapplying the same coupon code returned a success response, which is itself a warning sign even though the resulting discount amount could not be independently confirmed.',
+    developerRemediation:
+      'Manually verify the cart total after resubmitting the same coupon code; a 2xx response to a repeat application should not occur regardless.',
+  },
+  COUPON_RACE_CONDITION_CONFIRMED: {
+    cwe: 'CWE-362: Concurrent Execution using Shared Resource with Improper Synchronization (Race Condition)',
+    owasp: 'OWASP API6:2023 Unrestricted Access to Sensitive Business Flows',
+    cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N',
+    attackerNarrative:
+      'Firing a small number of simultaneous requests let the same one-time-use coupon be applied more than once. An attacker can script concurrent requests to bypass any single-use or quantity limit the application believes it enforces.',
+    developerRemediation:
+      'Serialize redemption of one-time-use resources with a database-level lock, unique constraint, or atomic check-and-set so only one concurrent request can succeed.',
   },
   BROWSER_SENSITIVE_STORAGE_KEYS: {
     cwe: 'CWE-922: Insecure Storage of Sensitive Information',

@@ -61,4 +61,42 @@ export const IMPLEMENTED_DEEP_SCAN_MODULES: readonly string[] = [
   // against the synthetic Account A email or a deliberately nonexistent
   // address; never completes a reset or changes a password.
   'PASSWORD_RESET_CHECKS_SAFE',
+  // Webhook signature + replay acceptance probes: only synthetic,
+  // module-crafted event payloads are ever sent, to a configured webhook/
+  // IPN endpoint, and the result is judged by HTTP-layer acceptance only
+  // (never by observing a real order/fulfilment side effect). State-changing
+  // in principle, so it is gated the same way as PAYMENT_ACTIVE_TAMPERING:
+  // the worker only ever executes it when the website's WebsiteSecurityConfig
+  // also has activeTamperingAuthorized=true (same shared confirmation, same
+  // risk class). See webhook-security-tests.ts and production-safety-guard.ts's
+  // 'authorized_webhook_signature_probe' purpose, which additionally
+  // hard-blocks every other checkout/payment/charge/capture/refund path.
+  'PAYMENT_WEBHOOK_SECURITY_TESTS',
+  // Bounded double-redemption probe of a single admin-supplied coupon code
+  // against a cart/coupon-apply endpoint; never reaches checkout or payment.
+  // Gated the same way as PAYMENT_ACTIVE_TAMPERING (shared
+  // activeTamperingAuthorized confirmation). See coupon-abuse-test.ts and
+  // production-safety-guard.ts's 'authorized_coupon_abuse_test' purpose.
+  'PAYMENT_COUPON_ABUSE_TEST',
+  // Bounded (fixed, non-configurable, small) concurrent-request TOCTOU probe
+  // against a one-time-use coupon/cart endpoint; deliberately not a load
+  // test. Gated the same way as PAYMENT_ACTIVE_TAMPERING (shared
+  // activeTamperingAuthorized confirmation). See race-condition-tests.ts and
+  // production-safety-guard.ts's 'authorized_race_condition_test' purpose.
+  'PAYMENT_RACE_CONDITION_TEST',
+  // GraphQL authorization-boundary tests (cross-tenant BOLA + BFLA) via the
+  // synthetic Account A/B test identities, using admin-supplied GraphQL
+  // operation bodies (never guessed/generated). A read-only (query)
+  // operation runs as a SAFE_ACTIVE check; an operation the admin flags as a
+  // mutation only ever runs when mutatingAuthzTestsAuthorized is also true
+  // (same two-flag gating as MUTATING_AUTHZ_TESTS). See
+  // graphql-authz-tests.ts and production-safety-guard.ts's
+  // 'graphql_authz_query_test' / 'authorized_graphql_mutating_authz_test'
+  // purposes.
+  'API_GRAPHQL_AUTHZ_TESTS',
+  // Bounded (fixed, non-configurable, 12-request) GET burst against at most
+  // 2 discovered endpoints to observe whether 429/Retry-After throttling
+  // kicks in, each followed by a backoff pause. A behavior observation, not
+  // a load test. See api-rate-limit-probe.ts.
+  'API_RATE_LIMIT_PROBE_SAFE',
 ];

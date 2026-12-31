@@ -43,6 +43,28 @@ export type ApiAuthzStoredConfig = {
   passwordResetRequestPath?: string;
   /** JSON field name the reset-request endpoint expects for the account email. Defaults to "email". */
   passwordResetEmailField?: string;
+  // --- Payment business-logic tests (FULL tier; reuse activeTamperingAuthorized, see module-tags.ts) ---
+  /** The webhook/IPN endpoint to probe for signature-verification and replay acceptance (e.g. "/webhooks/stripe"). Required to run PAYMENT_WEBHOOK_SECURITY_TESTS; never guessed. */
+  webhookEndpointPath?: string;
+  /** HTTP header name the target expects a webhook signature in (e.g. "Stripe-Signature"). Defaults to "x-webhook-signature" if not set. */
+  webhookSignatureHeaderName?: string;
+  /** The cart/coupon-apply endpoint (e.g. "/cart/apply-coupon"). Required to run PAYMENT_COUPON_ABUSE_TEST and PAYMENT_RACE_CONDITION_TEST; never guessed. */
+  couponApplyPath?: string;
+  /** A coupon/promo code the admin confirms is valid/redeemable on the test cart, used only to probe double-redemption/race behavior. Never a real customer-facing code. */
+  couponTestCode?: string;
+  /** JSON field name the coupon-apply endpoint expects for the code. Defaults to "couponCode". */
+  couponCodeFieldName?: string;
+  // --- GraphQL authorization-boundary tests (via Account A/B synthetic identities) ---
+  /** The GraphQL endpoint to run authorization-boundary checks against (e.g. "/graphql"). Required to run API_GRAPHQL_AUTHZ_TESTS; never auto-discovered for this check. */
+  graphqlEndpointPath?: string;
+  /** An admin-supplied GraphQL query or mutation body that targets a resource owned by Account B, executed using Account A's session to test cross-tenant BOLA. Never guessed/generated. */
+  graphqlCrossTenantOperation?: string;
+  /** Set true if graphqlCrossTenantOperation is a mutation (state-changing). Requires mutatingAuthzTestsAuthorized in addition to the API_GRAPHQL_AUTHZ_TESTS tag. */
+  graphqlCrossTenantOperationIsMutation?: boolean;
+  /** An admin-supplied GraphQL query or mutation body that should only be reachable by an elevated role, executed using Account B's (lower-privileged) session to test BFLA. Never guessed/generated. */
+  graphqlAdminOperation?: string;
+  /** Set true if graphqlAdminOperation is a mutation. Requires mutatingAuthzTestsAuthorized in addition to the API_GRAPHQL_AUTHZ_TESTS tag. */
+  graphqlAdminOperationIsMutation?: boolean;
 };
 
 export type DbMetadataStoredConfig = {
@@ -128,6 +150,16 @@ export function serializeMaskedWebsiteConfig(cfgRow: WebsiteSecurityConfig) {
         adminOnlyEndpointPath: dec.adminOnlyEndpointPath ?? null,
         passwordResetRequestPath: dec.passwordResetRequestPath ?? null,
         passwordResetEmailField: dec.passwordResetEmailField ?? null,
+        webhookEndpointPath: dec.webhookEndpointPath ?? null,
+        webhookSignatureHeaderName: dec.webhookSignatureHeaderName ?? null,
+        couponApplyPath: dec.couponApplyPath ?? null,
+        couponTestCode: dec.couponTestCode ?? null,
+        couponCodeFieldName: dec.couponCodeFieldName ?? null,
+        graphqlEndpointPath: dec.graphqlEndpointPath ?? null,
+        graphqlCrossTenantOperation: dec.graphqlCrossTenantOperation ?? null,
+        graphqlCrossTenantOperationIsMutation: Boolean(dec.graphqlCrossTenantOperationIsMutation),
+        graphqlAdminOperation: dec.graphqlAdminOperation ?? null,
+        graphqlAdminOperationIsMutation: Boolean(dec.graphqlAdminOperationIsMutation),
       };
     } catch {
       apiMasked = { configured: false, error: 'Stored credential envelope could not be read' };

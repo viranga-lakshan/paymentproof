@@ -26,6 +26,11 @@ import { runSafeXxeAssessment } from './xxe-probe';
 import { runSafeFileUploadAssessment } from './file-upload-probe';
 import { runMutatingAuthorizationChecks } from './mutating-authz-tests';
 import { runPasswordResetChecks } from './password-reset-checks';
+import { runWebhookSecurityTests } from './webhook-security-tests';
+import { runCouponAbuseTest } from './coupon-abuse-test';
+import { runRaceConditionTests } from './race-condition-tests';
+import { runGraphqlAuthorizationChecks } from './graphql-authz-tests';
+import { runApiRateLimitProbe } from './api-rate-limit-probe';
 import { decryptApiAuthzConfig, decryptDbMetadataConfig, encryptApiAuthzConfig, maskSecret, type ApiAuthzStoredConfig } from './website-config';
 import { ensureLoginShape, refreshSessionLoginCredentials } from './session-login';
 
@@ -351,6 +356,39 @@ export function startDeepScanWorker(): () => Promise<void> {
           });
         }
 
+        // 1b2. Bounded API rate-limit probe: fixed-size GET burst against at
+        // most 2 discovered endpoints, observing 429/Retry-After behavior.
+        // Never a load test; a backoff pause follows every probed endpoint.
+        if (approvedModules.has('API_RATE_LIMIT_PROBE_SAFE')) {
+          try {
+            const rateLimitPolicy = {
+              allowedHostPatterns: approvedScope,
+              allowPrivateNetworks: isLabHostAllowed(new URL(request.websiteUrl).hostname),
+            };
+            const rateLimitRes = await runApiRateLimitProbe({
+              targetUrl: request.websiteUrl,
+              policy: rateLimitPolicy,
+              candidateEndpoints: [...discoveredApiSet],
+            });
+            rawFindings.push(...rateLimitRes.findings);
+            summaries.push(rateLimitRes.summary);
+            scopeNotes.push(rateLimitRes.scopeNote);
+            requestsSent += rateLimitRes.requestsSent;
+            moduleStatuses.push({
+              module: 'API_RATE_LIMIT_PROBE_SAFE',
+              label: 'API Rate-Limit Probe',
+              status: rateLimitRes.tested.length > 0 ? 'COMPLETED' : 'NOT_TESTED',
+              summary: rateLimitRes.summary,
+              findingCount: rateLimitRes.findings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'API rate-limit probe failed';
+            moduleStatuses.push({ module: 'API_RATE_LIMIT_PROBE_SAFE', label: 'API Rate-Limit Probe', status: 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'API_RATE_LIMIT_PROBE_SAFE', label: 'API Rate-Limit Probe', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
         // 1c. Payment & Price Integrity Assessment (production-safe payment/checkout
         // security engine) — gated behind the approved modules list, same as every
         // other optional check (SQL injection, XSS, SSRF, API security, DB metadata).
@@ -405,6 +443,104 @@ export function startDeepScanWorker(): () => Promise<void> {
             summary: msg,
             findingCount: 0,
           });
+        }
+
+        // 1d. Webhook signature/replay, coupon double-redemption, and
+        // race-condition tests. All three are state-changing payment
+        // business-logic probes, so they reuse the exact same two-flag
+        // gating as active cart tampering: each only ever runs when BOTH its
+        // own module tag AND the website's shared activeTamperingAuthorized
+        // confirmation are present (same flag, same risk class).
+        const paymentBusinessLogicAuthorized = Boolean(securityConfig?.activeTamperingAuthorized);
+        if (approvedModules.has('PAYMENT_WEBHOOK_SECURITY_TESTS')) {
+          try {
+            const webhookRes = await runWebhookSecurityTests({
+              baseUrl: request.websiteUrl,
+              approvedScope,
+              webhookEndpointPath: decryptedApiConfig?.webhookEndpointPath,
+              webhookSignatureHeaderName: decryptedApiConfig?.webhookSignatureHeaderName,
+              activeTamperingAuthorized: paymentBusinessLogicAuthorized,
+            });
+            rawFindings.push(...webhookRes.findings);
+            summaries.push(webhookRes.summary);
+            scopeNotes.push(webhookRes.scopeNote);
+            requestsSent += webhookRes.requestsSent;
+            moduleStatuses.push({
+              module: 'PAYMENT_WEBHOOK_SECURITY_TESTS',
+              label: 'Webhook Signature & Replay Tests',
+              status: paymentBusinessLogicAuthorized ? 'COMPLETED' : 'NOT_TESTED',
+              summary: webhookRes.summary,
+              findingCount: webhookRes.findings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Webhook security tests failed';
+            const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+            moduleStatuses.push({ module: 'PAYMENT_WEBHOOK_SECURITY_TESTS', label: 'Webhook Signature & Replay Tests', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'PAYMENT_WEBHOOK_SECURITY_TESTS', label: 'Webhook Signature & Replay Tests', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        if (approvedModules.has('PAYMENT_COUPON_ABUSE_TEST')) {
+          try {
+            const couponRes = await runCouponAbuseTest({
+              baseUrl: request.websiteUrl,
+              approvedScope,
+              couponApplyPath: decryptedApiConfig?.couponApplyPath,
+              couponTestCode: decryptedApiConfig?.couponTestCode,
+              couponCodeFieldName: decryptedApiConfig?.couponCodeFieldName,
+              authConfig: decryptedApiConfig,
+              activeTamperingAuthorized: paymentBusinessLogicAuthorized,
+            });
+            rawFindings.push(...couponRes.findings);
+            summaries.push(couponRes.summary);
+            scopeNotes.push(couponRes.scopeNote);
+            requestsSent += couponRes.requestsSent;
+            moduleStatuses.push({
+              module: 'PAYMENT_COUPON_ABUSE_TEST',
+              label: 'Coupon Double-Redemption Test',
+              status: paymentBusinessLogicAuthorized ? 'COMPLETED' : 'NOT_TESTED',
+              summary: couponRes.summary,
+              findingCount: couponRes.findings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Coupon abuse test failed';
+            const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+            moduleStatuses.push({ module: 'PAYMENT_COUPON_ABUSE_TEST', label: 'Coupon Double-Redemption Test', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'PAYMENT_COUPON_ABUSE_TEST', label: 'Coupon Double-Redemption Test', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+        }
+
+        if (approvedModules.has('PAYMENT_RACE_CONDITION_TEST')) {
+          try {
+            const raceRes = await runRaceConditionTests({
+              baseUrl: request.websiteUrl,
+              approvedScope,
+              couponApplyPath: decryptedApiConfig?.couponApplyPath,
+              couponTestCode: decryptedApiConfig?.couponTestCode,
+              couponCodeFieldName: decryptedApiConfig?.couponCodeFieldName,
+              authConfig: decryptedApiConfig,
+              activeTamperingAuthorized: paymentBusinessLogicAuthorized,
+            });
+            rawFindings.push(...raceRes.findings);
+            summaries.push(raceRes.summary);
+            scopeNotes.push(raceRes.scopeNote);
+            requestsSent += raceRes.requestsSent;
+            moduleStatuses.push({
+              module: 'PAYMENT_RACE_CONDITION_TEST',
+              label: 'Coupon Race-Condition Test',
+              status: paymentBusinessLogicAuthorized ? 'COMPLETED' : 'NOT_TESTED',
+              summary: raceRes.summary,
+              findingCount: raceRes.findings.length,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 240) : 'Race-condition test failed';
+            const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+            moduleStatuses.push({ module: 'PAYMENT_RACE_CONDITION_TEST', label: 'Coupon Race-Condition Test', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+          }
+        } else {
+          moduleStatuses.push({ module: 'PAYMENT_RACE_CONDITION_TEST', label: 'Coupon Race-Condition Test', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
         }
 
         // 2. SQL Injection Testing
@@ -762,6 +898,39 @@ export function startDeepScanWorker(): () => Promise<void> {
                   }
                 } else {
                   moduleStatuses.push({ module: 'PASSWORD_RESET_CHECKS_SAFE', label: 'Password-Reset Flow Checks', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
+                }
+
+                // GraphQL authorization-boundary tests: cross-tenant BOLA +
+                // BFLA via Account A/B, using admin-supplied GraphQL
+                // operation bodies. A read-only (query) operation is
+                // SAFE_ACTIVE; a mutation-flagged operation additionally
+                // requires mutatingAuthzTestsAuthorized, same two-flag
+                // gating as MUTATING_AUTHZ_TESTS.
+                if (approvedModules.has('API_GRAPHQL_AUTHZ_TESTS')) {
+                  if (!apiCfg.graphqlEndpointPath) {
+                    moduleStatuses.push({ module: 'API_GRAPHQL_AUTHZ_TESTS', label: 'GraphQL Authorization Boundary Tests', status: 'CONFIGURATION_MISSING', summary: 'No graphqlEndpointPath configured.', findingCount: 0 });
+                  } else {
+                    try {
+                      const gqlAuthzRes = await runGraphqlAuthorizationChecks({
+                        baseUrl: request.websiteUrl,
+                        approvedScope,
+                        graphqlEndpointPath: apiCfg.graphqlEndpointPath,
+                        authConfig: apiCfg,
+                        mutatingAuthzTestsAuthorized: Boolean(securityConfig?.mutatingAuthzTestsAuthorized),
+                      });
+                      rawFindings.push(...gqlAuthzRes.findings);
+                      summaries.push(gqlAuthzRes.summary);
+                      scopeNotes.push(gqlAuthzRes.scopeNote);
+                      requestsSent += gqlAuthzRes.requestsSent;
+                      moduleStatuses.push({ module: 'API_GRAPHQL_AUTHZ_TESTS', label: 'GraphQL Authorization Boundary Tests', status: 'COMPLETED', summary: gqlAuthzRes.summary, findingCount: gqlAuthzRes.findings.length });
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message.slice(0, 240) : 'GraphQL authorization checks failed';
+                      const isGuardBlock = msg.includes('ProductionSafetyGuard blocked');
+                      moduleStatuses.push({ module: 'API_GRAPHQL_AUTHZ_TESTS', label: 'GraphQL Authorization Boundary Tests', status: isGuardBlock ? 'BLOCKED' : 'FAILED', summary: msg, findingCount: 0 });
+                    }
+                  }
+                } else {
+                  moduleStatuses.push({ module: 'API_GRAPHQL_AUTHZ_TESTS', label: 'GraphQL Authorization Boundary Tests', status: 'NOT_TESTED', summary: 'Not enabled in approved scope.', findingCount: 0 });
                 }
 
                 moduleStatuses.push({ module: 'API_SECURITY', label: 'API Authentication / IDOR Review', status: 'COMPLETED', summary: apiRes.summary, findingCount: apiRes.findings.length + capabilityFindingCount });

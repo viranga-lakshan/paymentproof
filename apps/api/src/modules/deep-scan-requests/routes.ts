@@ -918,6 +918,11 @@ function extraModuleFlags(row: { approvedModules?: unknown; requestedModules?: u
     fileUploadProbeEnabled: active.includes('FILE_UPLOAD_PROBE_SAFE'),
     mutatingAuthzTestsEnabled: active.includes('MUTATING_AUTHZ_TESTS'),
     passwordResetChecksEnabled: active.includes('PASSWORD_RESET_CHECKS_SAFE'),
+    webhookSecurityTestsEnabled: active.includes('PAYMENT_WEBHOOK_SECURITY_TESTS'),
+    couponAbuseTestEnabled: active.includes('PAYMENT_COUPON_ABUSE_TEST'),
+    raceConditionTestEnabled: active.includes('PAYMENT_RACE_CONDITION_TEST'),
+    graphqlAuthzTestsEnabled: active.includes('API_GRAPHQL_AUTHZ_TESTS'),
+    rateLimitProbeEnabled: active.includes('API_RATE_LIMIT_PROBE_SAFE'),
   };
 }
 
@@ -937,6 +942,11 @@ const adminConfigSchema = z.object({
   fileUploadProbeEnabled: z.boolean().optional(),
   mutatingAuthzTestsEnabled: z.boolean().optional(),
   passwordResetChecksEnabled: z.boolean().optional(),
+  webhookSecurityTestsEnabled: z.boolean().optional(),
+  couponAbuseTestEnabled: z.boolean().optional(),
+  raceConditionTestEnabled: z.boolean().optional(),
+  graphqlAuthzTestsEnabled: z.boolean().optional(),
+  rateLimitProbeEnabled: z.boolean().optional(),
   // Dedicated, admin-only, MFA-gated confirmation that this specific website
   // is a non-production environment whose owner authorized active cart
   // quantity/price/discount tampering probes. Setting this true is what also
@@ -1009,6 +1019,11 @@ deepScanRequestsRouter.put('/admin/:id/config', requireAuth(), requirePlatformAd
     ...(input.xxeProbeEnabled ?? extraModuleFlags(found).xxeProbeEnabled ? ['XXE_PROBE_SAFE'] : []),
     ...(input.fileUploadProbeEnabled ?? extraModuleFlags(found).fileUploadProbeEnabled ? ['FILE_UPLOAD_PROBE_SAFE'] : []),
     ...(input.passwordResetChecksEnabled ?? extraModuleFlags(found).passwordResetChecksEnabled ? ['PASSWORD_RESET_CHECKS_SAFE'] : []),
+    ...(input.webhookSecurityTestsEnabled ?? extraModuleFlags(found).webhookSecurityTestsEnabled ? ['PAYMENT_WEBHOOK_SECURITY_TESTS'] : []),
+    ...(input.couponAbuseTestEnabled ?? extraModuleFlags(found).couponAbuseTestEnabled ? ['PAYMENT_COUPON_ABUSE_TEST'] : []),
+    ...(input.raceConditionTestEnabled ?? extraModuleFlags(found).raceConditionTestEnabled ? ['PAYMENT_RACE_CONDITION_TEST'] : []),
+    ...(input.graphqlAuthzTestsEnabled ?? extraModuleFlags(found).graphqlAuthzTestsEnabled ? ['API_GRAPHQL_AUTHZ_TESTS'] : []),
+    ...(input.rateLimitProbeEnabled ?? extraModuleFlags(found).rateLimitProbeEnabled ? ['API_RATE_LIMIT_PROBE_SAFE'] : []),
   ];
   await prisma.deepScanRequest.update({
     where: { id: found.id },
@@ -1068,6 +1083,16 @@ const adminApiCredsSchema = z.object({
   adminOnlyEndpointPath: optionalApiPath,
   passwordResetRequestPath: optionalApiPath,
   passwordResetEmailField: z.string().trim().min(1).max(100).optional(),
+  webhookEndpointPath: optionalApiPath,
+  webhookSignatureHeaderName: z.string().trim().min(1).max(100).optional(),
+  couponApplyPath: optionalApiPath,
+  couponTestCode: z.string().trim().min(1).max(200).optional(),
+  couponCodeFieldName: z.string().trim().min(1).max(100).optional(),
+  graphqlEndpointPath: optionalApiPath,
+  graphqlCrossTenantOperation: z.string().trim().min(1).max(4000).optional(),
+  graphqlCrossTenantOperationIsMutation: z.boolean().optional(),
+  graphqlAdminOperation: z.string().trim().min(1).max(4000).optional(),
+  graphqlAdminOperationIsMutation: z.boolean().optional(),
 });
 
 deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requirePlatformAdmin, requireMfa, async (req, res) => {
@@ -1118,6 +1143,16 @@ deepScanRequestsRouter.put('/admin/:id/api-credentials', requireAuth(), requireP
     adminOnlyEndpointPath: input.adminOnlyEndpointPath || prev?.adminOnlyEndpointPath,
     passwordResetRequestPath: input.passwordResetRequestPath || prev?.passwordResetRequestPath,
     passwordResetEmailField: input.passwordResetEmailField || prev?.passwordResetEmailField,
+    webhookEndpointPath: input.webhookEndpointPath || prev?.webhookEndpointPath,
+    webhookSignatureHeaderName: input.webhookSignatureHeaderName || prev?.webhookSignatureHeaderName,
+    couponApplyPath: input.couponApplyPath || prev?.couponApplyPath,
+    couponTestCode: input.couponTestCode || prev?.couponTestCode,
+    couponCodeFieldName: input.couponCodeFieldName || prev?.couponCodeFieldName,
+    graphqlEndpointPath: input.graphqlEndpointPath || prev?.graphqlEndpointPath,
+    graphqlCrossTenantOperation: input.graphqlCrossTenantOperation || prev?.graphqlCrossTenantOperation,
+    graphqlCrossTenantOperationIsMutation: input.graphqlCrossTenantOperationIsMutation ?? prev?.graphqlCrossTenantOperationIsMutation,
+    graphqlAdminOperation: input.graphqlAdminOperation || prev?.graphqlAdminOperation,
+    graphqlAdminOperationIsMutation: input.graphqlAdminOperationIsMutation ?? prev?.graphqlAdminOperationIsMutation,
   });
   const updated = await prisma.websiteSecurityConfig.update({
     where: { requestId: found.id },
